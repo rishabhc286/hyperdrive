@@ -232,9 +232,12 @@ baseline to compare against.
   created in one app start was recovered in the next and the encrypted cache answered a read (hit,
   exact SHA-256). Corrupted, truncated or missing key files led to a new key, purge of the user's old
   entries and working reads. No cache file contained plaintext.
-- **Dropbox revision proof on ranged downloads: not yet observed** (no Dropbox app configured). The
-  rule is unchanged: a chunk is admitted only when `Dropbox-API-Result` proves the requested
-  revision; otherwise it is served uncached.
+- **Dropbox revision proof on ranged downloads: observed live (2026-11-28).** `rev:`-pinned ranged
+  downloads were admitted, which the agent does only when the 206 response's `Dropbox-API-Result`
+  carries the requested revision and size. Two chunk files appeared for a 5 MiB file (4 MiB + 1 MiB,
+  each +32 B AES-GCM overhead); bytes served from them matched the original. The rule is unchanged.
+- **Fixed live defect:** mounting didn't hand the cache key to the agent, so mounted Dropbox reads
+  were never cached until Verify read or the cache page ran. Mounting now starts the session.
 - **Counter fix:** reads that waited for the same chunk fetch each reported the chunk's provider
   bytes; now one read does. The cache's own `providerBytesFetched` was always correct.
 - **Measured cost of whole-chunk caching:** a cold random 4 KiB read fetches the whole 4 MiB chunk
@@ -280,3 +283,11 @@ Not executed yet; every test so far uses local fake providers.
    `cache-keys\` no file.
 8. **On-disk check:** open any `.hdc` file in a hex viewer. It starts with `HDC\x01` followed by
    random-looking bytes, and no plaintext from the file appears.
+
+## Streaming buffer is separate (Batch 10.5)
+
+The memory-only streaming buffer (ADR 0006) is not part of this cache and changes none of its
+rules: Google Drive reads are still never persisted; Dropbox chunks are still admitted only when
+`Dropbox-API-Result` proves the requested revision. Read-ahead fetches go through the same
+admission path, so read-ahead Dropbox chunks may be stored (encrypted) exactly like chunks read by
+an application, and Google read-ahead stays in memory only. Nothing of the buffer touches disk.

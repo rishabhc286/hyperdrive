@@ -78,6 +78,8 @@ public final class VfsReadService {
         final String revision;
         final Set<CancelToken> inFlight = new CopyOnWriteArraySet<>();
         volatile boolean closed;
+        /** Batch 10.5: memory-only buffer of this handle (created on first buffered read). */
+        private StreamBuffer stream;
 
         Context(long generation, UUID accountId, CredentialRegistry.Provider provider, String fileId, long size,
                 String revision) {
@@ -92,8 +94,29 @@ public final class VfsReadService {
         void end() {
             closed = true;
             inFlight.forEach(CancelToken::cancel);
+            closeStream();
+        }
+
+        synchronized StreamBuffer stream(java.util.function.Supplier<StreamBuffer> create) {
+            if (stream == null && !closed) {
+                stream = create.get();
+            }
+            return stream;
+        }
+
+        synchronized void closeStream() {
+            if (stream != null) {
+                stream.close();
+                stream = null;
+            }
         }
     }
+
+    /** Buffer block size: Google 512 KiB (≈ one provider round trip of data at the measured ~1 s per
+     *  request and ~2 MiB/s); Dropbox the 4 MiB chunk the encrypted cache fetches anyway. */
+    static final int GOOGLE_UNIT = 512 * 1024;
+    static final int DROPBOX_UNIT = com.hyperdrive.agent.read.ChunkCache.CHUNK_SIZE;
+    private final StreamPool pool;
 
     private final ReadService reads;
     private final CredentialBroker broker;
@@ -112,6 +135,7 @@ public final class VfsReadService {
     private final AtomicLong cacheBytes = new AtomicLong();
     private final Map<String, AtomicLong> failures = new ConcurrentHashMap<>();
     private volatile String lastError;
+    private volatile java.util.function.Consumer<String> perf = m -> { };
     private final Duration readDeadline;
     private final Duration renewalWait;
 
@@ -124,6 +148,7 @@ public final class VfsReadService {
             Duration renewalWait) {
         this.readDeadline = readDeadline;
         this.renewalWait = renewalWait;
+        this.pool = new StreamPool(clock);
         this.reads = reads;
         this.broker = broker;
         this.metadata = metadata;
@@ -210,7 +235,36 @@ public final class VfsReadService {
                 if (context.closed) {
                     throw new ReadException("cancelled", 409);
                 }
-                ReadService.ReadResult result = readWithRenewal(mount, context, offset, length, cancel, timedOut);
+                long t0 = System.nanoTime();
+                ReadService.ReadResult result;
+                long fromBuffer = 0;
+                if (pool.settings().enabled()) {
+                    StreamBuffer sb = context.stream(() -> new StreamBuffer(pool, context.accountId, context.size,
+                            context.provider == CredentialRegistry.Provider.DROPBOX ? DROPBOX_UNIT : GOOGLE_UNIT,
+                            (off, len, token) -> readWithRenewal(mount, context, off, len, token, new AtomicBoolean())));
+                    if (sb == null) {
+                        throw new ReadException("cancelled", 409);
+                    }
+                    StreamBuffer.Served served;
+                    try {
+                        served = sb.read(offset, (int) length, cancel);
+                    } catch (ReadException e) {
+                        if (cancel.isCancelled() && timedOut.get()) {
+                            throw new ReadException("timeout", 504);
+                        }
+                        throw e;
+                    }
+                    fromBuffer = served.bufferBytes();
+                    boolean pinned = context.provider == CredentialRegistry.Provider.DROPBOX && context.revision != null;
+                    result = new ReadService.ReadResult(served.data(), served.length(), offset, served.eof(), pinned,
+                            context.revision, com.hyperdrive.agent.read.ChunkCache.Outcome.NONE, null, null,
+                            served.providerBytes(), served.cacheBytes());
+                } else {
+                    result = readWithRenewal(mount, context, offset, length, cancel, timedOut);
+                }
+                perf.accept("perf mounted-read provider=" + context.provider + " offset=" + offset + " requested=" + length
+                        + " returned=" + result.length() + " providerBytes=" + result.providerBytes() + " cacheBytes="
+                        + result.cacheBytes() + " bufferBytes=" + fromBuffer + " totalMs=" + (System.nanoTime() - t0) / 1_000_000);
                 if (context.closed || mount.generation() != context.generation) {
                     throw new ReadException("cancelled", 409); // closed while reading: no bytes after close
                 }
@@ -296,6 +350,7 @@ public final class VfsReadService {
 
     /** Disconnect: that account's contexts end. */
     public synchronized int dropAccount(UUID accountId) {
+        pool.forget(accountId);
         int n = 0;
         for (Map.Entry<String, Context> e : contexts.entrySet()) {
             if (e.getValue().accountId.equals(accountId)) {
@@ -307,9 +362,27 @@ public final class VfsReadService {
         return n;
     }
 
+    /** Batch 10.5: new streaming limits; existing buffers are dropped so they re-form within them. */
+    public void applySettings(StreamingSettings settings) {
+        pool.settings(settings);
+        for (Context c : contexts.values()) {
+            c.closeStream();
+        }
+    }
+
+    public StreamingSettings streamingSettings() {
+        return pool.settings();
+    }
+
     public void shutdown() {
         dropAll();
+        pool.shutdown();
         deadlines.shutdownNow();
+    }
+
+    /** Batch 10.5: timing lines (DEBUG); never ids, names, tokens or bytes. */
+    public void perf(java.util.function.Consumer<String> sink) {
+        this.perf = sink == null ? m -> { } : sink;
     }
 
     /** Counters for the desktop (no names, ids, tokens or paths). */
@@ -332,6 +405,7 @@ public final class VfsReadService {
         renewals.put("pending", broker.pendingCount());
         renewals.put("lastFailure", broker.lastFailure());
         out.put("renewals", renewals);
+        out.put("streaming", pool.stats());
         return out;
     }
 

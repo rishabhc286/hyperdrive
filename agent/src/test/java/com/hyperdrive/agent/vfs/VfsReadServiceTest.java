@@ -192,6 +192,9 @@ class VfsReadServiceTest {
         broker = new CredentialBroker(credentials, clock);
         service = new VfsReadService(new ReadService(credentials, provider, cache), broker, meta, clock,
                 Duration.ofSeconds(5), Duration.ofSeconds(3));
+        // These tests pin the Batch 9/10 read path; the Batch 10.5 buffer has its own tests
+        // (StreamBufferTest, VfsStreamingTest). "Off" is exactly that path.
+        service.applySettings(new StreamingSettings(false, 64L << 20, 256L << 20, 16L << 20));
         mounts = new MountRegistry(clock);
         newMount();
     }

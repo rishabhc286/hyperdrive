@@ -7,6 +7,7 @@ import {
   parseAccountPayload,
   parseBeginConnectionPayload,
   parseCacheBudgetPayload,
+  parseStreamingSettingsPayload,
   parseFileMetadataPayload,
   parseListFilesPayload,
   parseOnboardingPayload,
@@ -117,6 +118,15 @@ describe('storage IPC payload validation', () => {
       { budgetBytes: 0, path: 'C:\\' }, {}]) {
       expect(() => parseCacheBudgetPayload('c', [bad])).toThrow(InvalidIpcPayloadError);
     }
+  });
+
+  it('accepts only streaming settings within the ADR 0006 bounds', () => {
+    const ok = { enabled: true, bufferBytesPerHandle: 64 * 1024 * 1024, bufferBytesTotal: 256 * 1024 * 1024, readAheadBytes: 16 * 1024 * 1024 };
+    expect(parseStreamingSettingsPayload('c', [ok])).toEqual(ok);
+    for (const bad of [{ ...ok, readAheadBytes: 64 * 1024 * 1024 }, { ...ok, bufferBytesTotal: 1 }, { ...ok, enabled: 1 }, { ...ok, extra: 1 }, {}]) {
+      expect(() => parseStreamingSettingsPayload('c', [bad])).toThrow(InvalidIpcPayloadError);
+    }
+    expect(() => parseStreamingSettingsPayload('c', [ok, ok])).toThrow(InvalidIpcPayloadError);
   });
 
   it('rejects malformed transaction, account and file payloads', () => {

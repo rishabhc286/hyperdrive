@@ -440,8 +440,11 @@ How the agent reads ranges is described in
 
 ### Batch 10 status
 
-Live Drive checks are **not executed** (no OAuth client configured). Fixture runs show Google reads
-uncached with 1.0× amplification and 0 cache bytes. Matrix: [verification.md](verification.md).
+**Live (2026-11-28):** sign-in (identity scopes only), a separate Drive connection with another
+Google account, browsing (root, nested, 250-file pagination, Unicode) and mounted reads with
+SHA-256 equality were verified against real Google accounts. Google reads stay uncached (0 cache
+files written). Each uncached read costs ~1.1 s live, so applications that read in many small
+pieces are slow (a VLC WAV seek did not finish within 90 s). Matrix: [verification.md](verification.md).
 
 ### Manual QA: content reads (requires real Google credentials)
 

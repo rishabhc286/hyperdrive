@@ -1,5 +1,6 @@
 import type { CacheApi, CacheStatusView } from '../src/shared/cache';
 import type { VirtualDriveApi, VirtualDriveStatus } from '../src/shared/vfs';
+import { DEFAULT_STREAMING_SETTINGS, type StreamingApi, type StreamingSettingsView } from '../src/shared/streaming';
 import { act } from '@testing-library/react';
 import { vi } from 'vitest';
 import type { AuthApi, AuthStatus, SafeUser } from '../src/shared/auth';
@@ -44,6 +45,7 @@ export function createMockApi(initial: AuthStatus, health: BackendHealth | 'pend
   const agent = createMockAgent();
   const cache = createMockCache();
   const vfs = createMockVfs();
+  const streaming = createMockStreaming();
 
   const api: HyperdriveApi = {
     checkBackendHealth: vi.fn(() =>
@@ -53,7 +55,8 @@ export function createMockApi(initial: AuthStatus, health: BackendHealth | 'pend
     storage,
     agent: agent.api,
     cache,
-    vfs: vfs.api
+    vfs: vfs.api,
+    streaming
   };
 
   return {
@@ -63,6 +66,7 @@ export function createMockApi(initial: AuthStatus, health: BackendHealth | 'pend
     agent,
     cache,
     vfs,
+    streaming,
     push(next: AuthStatus) {
       current = next;
       act(() => listener?.(next));
@@ -212,4 +216,17 @@ export function createMockAgent(initial: AgentStatus = AGENT_READY) {
       act(() => listeners.forEach((l) => l(next)));
     }
   };
+}
+
+export function createMockStreaming() {
+  let settings: StreamingSettingsView = DEFAULT_STREAMING_SETTINGS;
+  const counters = { bytesRequested: 0, bytesFromBuffer: 0, readAheadBytesFetched: 0, readAheadBytesWasted: 0, bytesHeld: 0, readAheadBackoffs: 0 };
+  const api = {
+    getStatus: vi.fn(async () => ({ ok: true as const, value: { settings, counters } })),
+    setSettings: vi.fn(async (next: StreamingSettingsView) => {
+      settings = next;
+      return { ok: true as const, value: { settings, counters } };
+    })
+  } satisfies StreamingApi;
+  return api;
 }

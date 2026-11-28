@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
 import { AgentIpcChannel, type AgentApi, type AgentStatus } from '../shared/agent';
 import { AuthIpcChannel, type AuthApi, type AuthStatus } from '../shared/auth';
 import { CacheIpcChannel, type CacheApi } from '../shared/cache';
+import { StreamingIpcChannel, type StreamingApi } from '../shared/streaming';
 import { VirtualDriveIpcChannel, type VirtualDriveApi, type VirtualDriveStatus } from '../shared/vfs';
 import { IpcChannel, type HyperdriveApi } from '../shared/backend-health';
 import { StorageIpcChannel, type StorageApi } from '../shared/storage';
@@ -80,6 +81,18 @@ const cache: CacheApi = {
   clear: () => ipcRenderer.invoke(CacheIpcChannel.clear)
 };
 
+// Streaming settings and byte counters only (Batch 10.5); never file bytes.
+const streaming: StreamingApi = {
+  getStatus: () => ipcRenderer.invoke(StreamingIpcChannel.getStatus),
+  setSettings: (input) =>
+    ipcRenderer.invoke(StreamingIpcChannel.setSettings, {
+      enabled: Boolean(input.enabled),
+      bufferBytesPerHandle: Number(input.bufferBytesPerHandle),
+      bufferBytesTotal: Number(input.bufferBytesTotal),
+      readAheadBytes: Number(input.readAheadBytes)
+    })
+};
+
 // Virtual drive (Batch 8): states and actions only; no port, capability, grant or path crosses.
 const vfs: VirtualDriveApi = {
   getStatus: () => ipcRenderer.invoke(VirtualDriveIpcChannel.getStatus),
@@ -102,7 +115,8 @@ const api: HyperdriveApi = {
   storage,
   agent,
   cache,
-  vfs
+  vfs,
+  streaming
 };
 
 contextBridge.exposeInMainWorld('hyperdrive', api);

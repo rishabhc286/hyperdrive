@@ -115,26 +115,26 @@ status codes and cache outcomes: never tokens or file contents.
 
 | # | Check | How | Status |
 | --- | --- | --- | --- |
-| 1 | First Google sign-in + username onboarding | Continue with Google → choose username | **Not executed**: no Google OAuth client configured on this machine |
-| 2 | Returning sign-in reaches the same HyperDrive account | Sign out, sign in again with the same Google account; same username | **Not executed**: same blocker |
-| 3 | Separate Google Drive connection | Cloud Accounts → Connect Google Drive with a *different* test account | **Not executed**: same blocker |
-| 4 | Separate Dropbox connection (incl. `files.content.read`) | Connect Dropbox; account shows "Connected", no "can't read file contents" note | **Not executed**: no Dropbox app configured |
-| 5 | Root and nested browsing | Files → open `/HD-Test/nested/` on each provider | **Not executed**: blockers 1–4 |
+| 1 | First Google sign-in + username onboarding | Continue with Google → choose username | **Passed live** (2026-11-28) |
+| 2 | Returning sign-in reaches the same HyperDrive account | Sign out, sign in again with the same Google account; same username | **Not executed** (user to check) |
+| 3 | Separate Google Drive connection | Cloud Accounts → Connect Google Drive with a *different* test account | **Passed live** |
+| 4 | Separate Dropbox connection (incl. `files.content.read`) | Connect Dropbox; account shows "Connected", no "can't read file contents" note | **Passed live** |
+| 5 | Root and nested browsing | Files → open `/HD-Test/nested/` on each provider | **Passed live** (through the drive and the app) |
 | 6 | Bounded read, offset 0 | Verify file read `hd-small.bin`, offset 0, length 100 → digest matches | **Not executed** (mock-tested) |
 | 7 | Bounded read, nonzero offset | offset 100, length 500 → digest of `[100,600)` | **Not executed** (mock-tested) |
 | 8 | Final partial read and EOF | offset 900, length 500 → 100 bytes, EOF; offset 1000 → 0 bytes, EOF | **Not executed** (mock-tested) |
 | 9 | Clear permission / reconnect errors | Revoke at provider, or old Dropbox connection without content scope → "Needs reconnect" / "can't read file contents" | **Not executed** (mock-tested) |
 | 10 | Logout and disconnect cleanup | Sign out: cache status shows 0 entries for the user; disconnect: account's chunks gone, other account unaffected | **Not executed** live (mock-tested; races covered by regression tests) |
-| 11 | Dropbox revision-pinned partial download (cache eligibility) | Section 4 | **Not executed**: no Dropbox app |
-| 12 | Google reads bypass the persistent cache | Verify file read on Drive → "Bypassed: provider not version-bound" | **Not executed** live (mock-tested) |
+| 11 | Dropbox revision-pinned partial download (cache eligibility) | Section 4 | **Passed live**: chunks admitted (revision proven); see verification.md |
+| 12 | Google reads bypass the persistent cache | Verify file read on Drive → "Bypassed: provider not version-bound" | **Passed live** through the drive (0 cache files); the Verify-read label itself not checked |
 | 13 | Dropbox "Revoke access and disconnect" | Section 5 | **Not executed** live (mock-tested) |
 | 14 | Real Windows `safeStorage` key protection | Section 6 | **Passed live** (2026-11-23, this machine) |
-| 15 | Mounted drive: copy a Google Drive binary out, compare SHA-256 | Mount → Explorer → copy `hd-5mib.bin` to a local folder → `Get-FileHash` vs. original | **Not executed**: blockers 1–3 (fixture-tested) |
-| 16 | Mounted drive: copy a Dropbox binary out, compare SHA-256 | Same with the Dropbox copy | **Not executed**: blocker 4 (fixture-tested) |
-| 17 | Mounted drive: random-offset reads | PowerShell `[IO.File]::OpenRead` + `Seek`/`Read` at several offsets vs. the local file | **Not executed** (fixture-tested) |
-| 18 | Mounted drive: Dropbox cache hits, Google bypass | Read a Dropbox file twice with non-cached I/O (`vfs/tests/unbuffered-read.ps1`); card's "From the local encrypted cache" grows for Dropbox only | **Not executed** (fixture-tested) |
-| 19 | Mounted drive: PDF opens in an installed viewer | Open a test PDF from `H:\` | **Not executed**: no live account; no viewer tested |
-| 20 | Mounted drive: video opens and seeks in an installed player | Open a test video, seek forward/back | **Not executed**: no live account; no player tested |
+| 15 | Mounted drive: copy a Google Drive binary out, compare SHA-256 | Mount → Explorer → copy `hd-5mib.bin` to a local folder → `Get-FileHash` vs. original | **Passed live** |
+| 16 | Mounted drive: copy a Dropbox binary out, compare SHA-256 | Same with the Dropbox copy | **Passed live** |
+| 17 | Mounted drive: random-offset reads | PowerShell `[IO.File]::OpenRead` + `Seek`/`Read` at several offsets vs. the local file | **Passed live** |
+| 18 | Mounted drive: Dropbox cache hits, Google bypass | Read a Dropbox file twice with non-cached I/O (`vfs/tests/unbuffered-read.ps1`); card's "From the local encrypted cache" grows for Dropbox only | **Passed live** (after the Batch 10 cache-session fix) |
+| 19 | Mounted drive: PDF opens in an installed viewer | Open a test PDF from `H:\` | **Passed live** with Edge (headless open + print); interactive viewers not tested |
+| 20 | Mounted drive: video opens and seeks in an installed player | Open a test video, seek forward/back | **Passed live** with VLC (dummy interface: open, seek, decode to EOF); visible playback not tested; slow on Google (uncached) |
 | 21 | Mounted drive: sign out / disconnect while a large copy is running | Start copying a large file, then sign out (or disconnect) | **Not executed** live (fixture: unmount with outstanding read passes) |
 
 ## 4. Dropbox cache-eligibility record

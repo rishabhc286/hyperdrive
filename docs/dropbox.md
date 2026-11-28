@@ -356,10 +356,11 @@ How the agent reads ranges is described in
 
 ### Batch 10 status
 
-The cache decision still lacks live evidence: whether Dropbox returns `Dropbox-API-Result` (with
-`rev`) on 206 ranged downloads has **not been observed** (no Dropbox app configured). Until it is, the
-documented outcome is either admission (if it does) or `revision_unconfirmed` bypass (if it
-doesn't); the rule is not loosened. Matrix: [verification.md](verification.md).
+**Live (2026-11-28):** connection, browsing (root, nested, 250-file pagination, Unicode), mounted
+reads with SHA-256 equality, and the cache decision were verified against a real Dropbox account.
+Dropbox **does** prove the revision on 206 ranged downloads: `rev:`-pinned chunks were admitted to
+the encrypted cache. Uncached Dropbox reads cost ~1.1 s each live; cached ones ~19 ms. Matrix:
+[verification.md](verification.md).
 
 ### Manual verification: content reads (requires a Dropbox app)
 

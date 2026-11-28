@@ -199,6 +199,35 @@ class VfsContentApiTest {
     }
 
     @Test
+    void streamingSettingsAreAdminOnlyValidatedAndReportedWithHonestCounters() throws Exception {
+        String cap = mount().get("capability").asString();
+        Map<String, Object> good = Map.<String, Object>of("enabled", true, "bufferBytesPerHandle", 32L << 20, "bufferBytesTotal", 128L << 20,
+                "readAheadBytes", 8L << 20);
+        assertThat(vfs("/local/v1/vfs/streaming", good, cap).statusCode()).as("the mount capability can't change it").isEqualTo(401);
+        HttpResponse<byte[]> ok = agent.post(port, "/local/v1/vfs/streaming", good);
+        assertThat(ok.statusCode()).isEqualTo(200);
+        assertThat(json(ok).get("readAheadBytes").asLong()).isEqualTo(8L << 20);
+        for (Map<String, Object> bad : List.<Map<String, Object>>of(
+                Map.of("enabled", true, "bufferBytesPerHandle", 1L << 20, "bufferBytesTotal", 128L << 20, "readAheadBytes", 0),
+                Map.of("enabled", true, "bufferBytesPerHandle", 32L << 20, "bufferBytesTotal", 8L << 30, "readAheadBytes", 0),
+                Map.of("enabled", true, "bufferBytesPerHandle", 32L << 20, "bufferBytesTotal", 128L << 20, "readAheadBytes", 30L << 20),
+                Map.of("enabled", "yes", "bufferBytesPerHandle", 32L << 20, "bufferBytesTotal", 128L << 20, "readAheadBytes", 0),
+                Map.of("enabled", true, "bufferBytesPerHandle", 32L << 20, "bufferBytesTotal", 128L << 20, "readAheadBytes", 0,
+                        "path", "C:\\swap"))) {
+            assertThat(agent.post(port, "/local/v1/vfs/streaming", bad).statusCode()).as(bad.toString()).isEqualTo(400);
+        }
+        JsonNode status = AgentHarness.JSON.readTree(agent.get(port, "/local/v1/vfs/status", "Bearer " + agent.secret,
+                Map.of()).body());
+        JsonNode streaming = status.path("reads").path("streaming");
+        assertThat(streaming.path("enabled").asBoolean()).isTrue();
+        assertThat(streaming.path("bufferBytesTotal").asLong()).isEqualTo(128L << 20);
+        for (String counter : List.of("bytesRequested", "bytesFromBuffer", "readAheadBytesFetched", "readAheadBytesWasted",
+                "bytesHeld", "readAheadBackoffs")) {
+            assertThat(streaming.has(counter)).as(counter).isTrue();
+        }
+    }
+
+    @Test
     void contentRoutesNeedTheCapabilityAndRenewalRoutesNeedTheAdminSecret() throws Exception {
         JsonNode m = mount();
         String cap = m.get("capability").asString();
@@ -241,6 +270,9 @@ class VfsContentApiTest {
         assertThat(agent.post(port, "/local/v1/cache/session", Map.of("userId", user.toString(), "key",
                 java.util.Base64.getEncoder().encodeToString(key), "fresh", true, "budgetBytes", 1L << 30)).statusCode())
                 .isEqualTo(200);
+        // Re-reads below must reach the agent's read path, not the Batch 10.5 memory buffer.
+        assertThat(agent.post(port, "/local/v1/vfs/streaming", Map.of("enabled", false, "bufferBytesPerHandle", 64L << 20,
+                "bufferBytesTotal", 256L << 20, "readAheadBytes", 16L << 20)).statusCode()).isEqualTo(200);
         JsonNode m = mount();
         String cap = m.get("capability").asString();
         long gen = m.get("generation").asLong();

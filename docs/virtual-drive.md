@@ -123,9 +123,10 @@ Design and alternatives: [ADR 0005](adr/0005-mounted-content-reads.md); metadata
 | Files over 4 GiB | 64-bit offsets end to end; tested at and beyond 2³² with a 5 GiB fixture |
 
 All offsets and sizes are 64-bit; the clamp happens before any 32-bit length is formed, and the
-agent re-checks `offset + length` for overflow. There is **no read-ahead**: the VFS asks only for
-what Windows asked for. Windows' cache manager does its own read-ahead and caching for buffered
-handles; those reads are real application-driven reads at the WinFsp level.
+agent re-checks `offset + length` for overflow. The **VFS** still asks only for what Windows asked
+for (Windows' cache manager does its own read-ahead for buffered handles). Since Batch 10.5 the
+**agent** may answer from a memory-only per-handle buffer and fetch ahead for sequential reading
+(ADR 0006, "Streaming" below); the VFS contract (≤ 4 MiB per request, all-or-nothing) is unchanged.
 
 ### Windows' cache vs. the agent's cache
 
@@ -310,3 +311,12 @@ backend lookup; killing the desktop process cleans up agent and VFS in < 1 s.
 - Cancellation of an individual application read isn't propagated to the agent; teardown is.
 - Explorer shows files as offline; some applications may treat offline files differently (untested).
 - **Not verified live:** mounting and reading real Google Drive or Dropbox accounts.
+
+## Streaming (Batch 10.5)
+
+The agent keeps recently fetched parts of each open read handle in memory and, after a sequential
+pattern, fetches up to 16 MiB ahead (defaults; Settings → Streaming; off = Batch 10 behavior). It is
+invisible to the VFS: answers are still exact, ≤ 4 MiB, all-or-nothing, and failures map to the
+same statuses. Buffers are dropped on Close, unmount, logout, disconnect, agent restart and settings
+change; a remote change (`file_changed`) fails the handle and drops its buffer. Measurements:
+[performance.md](performance.md). Design and limits: [ADR 0006](adr/0006-memory-buffer-and-read-ahead.md).

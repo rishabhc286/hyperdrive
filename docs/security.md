@@ -369,3 +369,19 @@ Windows users and offline disk access, **not** against software running as the s
   "sign out all devices" UI yet.
 - **Development builds only:** builds are unsigned (no code-signing certificate), and there's no
   installer yet.
+
+## Streaming buffer and read-ahead (Batch 10.5)
+
+- New plaintext exposure: decrypted file bytes in the agent's Java heap, up to the configured total
+  (default 256 MiB), for open read handles only. No new disk storage. Java can't guarantee zeroization
+  (best-effort zeroing on drop; GC copies may remain until reuse) and Windows may page heap memory
+  to the page file, as for any process. Not presented as secure memory.
+- Scope: one buffer per agent read handle, so per user, mount generation, account and file version.
+  Dropped on close, unmount, logout, disconnect, agent restart, generation change and settings
+  change. A detected remote change fails the handle; buffered bytes are never served across versions.
+- Unchanged: Google never persisted; Dropbox persistence only revision-proven; the VFS, Electron and
+  React receive no tokens or keys; Electron/React receive no file bytes (only byte counters).
+- Settings come only through the admin route (launch secret; the mount capability is refused) with
+  strict field and bound validation in the desktop IPC layer and again in the agent.
+- Abuse limits: bounded memory, bounded read-ahead concurrency, no read-ahead for random access or
+  past EOF, account back-off honoring Retry-After, no read-ahead retries.

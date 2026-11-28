@@ -227,4 +227,49 @@ describe('VirtualDriveCoordinator', () => {
     ).toEqual({ openFiles: 0, reads: 0, bytesReturned: 0, providerBytes: 0, cacheBytes: 0, lastIssue: 'reconnect-needed' });
     expect(parseActivity('nope')).toBeNull();
   });
+
+  it('hands the cache key to the agent before mounting, so mounted Dropbox reads can be cached (Batch 10)', async () => {
+    const order: string[] = [];
+    const ensureCacheSession = vi.fn(async () => {
+      order.push('cache-session');
+      return true;
+    });
+    const t = setup({ ensureCacheSession });
+    t.agent.post.mockImplementation(async (path: string) => {
+      order.push(path);
+      return path === '/local/v1/vfs/mount'
+        ? { status: 201, body: new TextEncoder().encode(JSON.stringify({ generation: 1, capability: `hdv_${'C'.repeat(43)}` })) }
+        : { status: 200, body: new TextEncoder().encode('{}') };
+    });
+    expect((await t.drive.mount()).state).toBe('mounted');
+    expect(ensureCacheSession).toHaveBeenCalledTimes(1);
+    expect(order.indexOf('cache-session')).toBeLessThan(order.indexOf('/local/v1/vfs/mount'));
+  });
+
+  it('pushes the saved streaming settings to the agent before mounting; a failure doesn\'t block the mount (Batch 10.5)', async () => {
+    const order: string[] = [];
+    const applyStreaming = vi.fn(async () => {
+      order.push('streaming');
+      return true;
+    });
+    const t = setup({ applyStreaming });
+    t.agent.post.mockImplementation(async (path: string) => {
+      order.push(path);
+      return path === '/local/v1/vfs/mount'
+        ? { status: 201, body: new TextEncoder().encode(JSON.stringify({ generation: 1, capability: `hdv_${'C'.repeat(43)}` })) }
+        : { status: 200, body: new TextEncoder().encode('{}') };
+    });
+    expect((await t.drive.mount()).state).toBe('mounted');
+    expect(order.indexOf('streaming')).toBeLessThan(order.indexOf('/local/v1/vfs/mount'));
+    const failing = setup({ applyStreaming: vi.fn(async () => Promise.reject(new Error('agent busy'))) });
+    expect((await failing.drive.mount()).state).toBe('mounted');
+  });
+
+  it('mounts uncached when the cache session is unavailable or fails', async () => {
+    for (const ensureCacheSession of [vi.fn(async () => false), vi.fn(async () => Promise.reject(new Error('no key')))]) {
+      const t = setup({ ensureCacheSession });
+      expect((await t.drive.mount()).state).toBe('mounted');
+      expect(ensureCacheSession).toHaveBeenCalledTimes(1);
+    }
+  });
 });

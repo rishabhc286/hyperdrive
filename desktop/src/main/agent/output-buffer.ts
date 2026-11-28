@@ -6,6 +6,7 @@
 export class BoundedLog {
   private readonly lines: string[] = [];
   private partial = '';
+  private readonly listeners = new Set<(line: string) => void>();
 
   constructor(
     private readonly maxLines = 50,
@@ -26,6 +27,13 @@ export class BoundedLog {
     if (secret) clean = clean.split(secret).join('[redacted]');
     this.lines.push(clean);
     if (this.lines.length > this.maxLines) this.lines.shift();
+    for (const listener of this.listeners) listener(clean);
+  }
+
+  /** Called with every completed line, after truncation and redaction (development diagnostics). */
+  onLine(listener: (line: string) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
   }
 
   snapshot(): readonly string[] {

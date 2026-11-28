@@ -1,3 +1,4 @@
+import { isValidStreamingSettings, type StreamingSettingsView } from '../shared/streaming';
 import { isAllowedDriveLetter } from '../shared/vfs';
 import { isValidCacheBudget } from '../shared/cache';
 /** Validation of renderer-supplied IPC payloads. Anything unexpected is rejected. */
@@ -126,6 +127,13 @@ export function parseCacheBudgetPayload(channel: string, args: unknown[]): { bud
   const budgetBytes = payload['budgetBytes'];
   if (!isValidCacheBudget(budgetBytes)) throw new InvalidIpcPayloadError(channel);
   return { budgetBytes };
+}
+
+/** Exactly `[{ enabled, bufferBytesPerHandle, bufferBytesTotal, readAheadBytes }]` within the ADR 0006 bounds. */
+export function parseStreamingSettingsPayload(channel: string, args: unknown[]): StreamingSettingsView {
+  const payload = singleObject(channel, args, ['enabled', 'bufferBytesPerHandle', 'bufferBytesTotal', 'readAheadBytes']);
+  if (!isValidStreamingSettings(payload)) throw new InvalidIpcPayloadError(channel);
+  return payload;
 }
 
 /** Exactly `[{ accountId: uuid, fileId: id }]`. */

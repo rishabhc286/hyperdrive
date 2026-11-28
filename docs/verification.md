@@ -10,9 +10,15 @@ agent, real Windows apps, but the TEST-ONLY fixture provider and a local stand-i
 Google/Dropbox) · **Passed with mocks only** (unit/integration tests with fakes) · **Failed** ·
 **Not executed** (with the blocker).
 
-**Current blocker for every live provider item:** no Google OAuth client or Dropbox app is
-configured on this machine (checked by variable presence only, 2026-11-27). The setup steps are in
-[live-verification.md §1](live-verification.md#1-configuration-you-perform).
+**Live setup (2026-11-28):** a dedicated Google Cloud project in Testing mode (sign-in account and a
+separate Drive test account as test users; scopes openid/email/profile/drive.readonly) and a Dropbox
+development app (account_info.read, files.metadata.read, files.content.read). Secrets live only in
+`%USERPROFILE%\hyperdrive-dev-env.ps1` (outside the repo, user-only ACL); never printed. Test files:
+the non-sensitive `HD-Test` set with a local SHA-256 manifest, uploaded to both clouds (inside a
+`HyperDrive-test-files` folder). Live runs: `vfs/tests/live-drive-check.mjs`,
+`live-latency-check.mjs`, `live-lifecycle-observer.mjs` against the real desktop app, backend and
+providers. The connected Drive also holds the user's own files; checks touched only `HD-Test`, and
+no other names are recorded.
 
 ## How earlier evidence was obtained
 
@@ -31,39 +37,41 @@ configured on this machine (checked by variable presence only, 2026-11-27). The 
 
 | Check | Status |
 | --- | --- |
-| First Google sign-in and username onboarding | Not executed (OAuth not configured); Passed with mocks only |
-| Returning sign-in reaches the same account | Not executed (OAuth); Passed with mocks only |
-| Session refresh and logout | Not executed live (OAuth); Passed with mocks only |
-| Google Drive connection separate from sign-in | Not executed (OAuth); Passed with mocks only |
-| Dropbox connection separate from sign-in | Not executed (no Dropbox app); Passed with mocks only |
-| Reconnect after the Testing-mode 7-day refresh-token expiry | Not executed (OAuth; needs 7 days) |
+| First Google sign-in and username onboarding | **Passed live** (2026-11-28) |
+| Returning sign-in reaches the same account | Not executed live (user to check); Passed with mocks only |
+| Session refresh | **Passed live**: 4 refresh-token rotations recorded for the one session during the run (app restarts and 15-min access-token expiry) |
+| Logout | Not executed live (user to check); Passed with mocks only |
+| Google Drive connection separate from sign-in | **Passed live** (sign-in with one Google account, Drive connected with another) |
+| Dropbox connection separate from sign-in | **Passed live** |
+| Reconnect after the Testing-mode 7-day refresh-token expiry | Not executed (needs 7 days) |
 
 ### Browsing
 
 | Check | Status |
 | --- | --- |
-| Real root and nested folders, both providers | Not executed (OAuth/Dropbox app) |
-| Pagination (folder larger than one provider page) | Not executed live; Passed with fixture only (300-entry folder, Batch 8) and mocks |
-| Unicode, trailing dots/spaces, reserved names, case-only and exact duplicates | Not executed live; Passed with fixture only (Batch 8 `fixture-mount-check.mjs`) |
-| Native Google documents and shortcuts shown honestly as unsupported | Not executed live; Passed with mocks/fixture (hidden on the drive, labeled in the app) |
+| Real root and nested folders, both providers | **Passed live** (app and drive; nested file SHA-256 equal on both) |
+| Pagination (folder larger than one provider page) | **Passed live**: 250-file folder listed completely on both providers |
+| Unicode name | **Passed live** (`Résumé 日本語 ✓.txt`, both providers, SHA-256 equal) |
+| Trailing dots/spaces, reserved names, case-only and exact duplicates | Not executed live (such names can only be created in the providers' web UIs; not done); Passed with fixture only |
+| Native Google documents and shortcuts shown honestly as unsupported | Not executed live with dedicated test items; Passed with mocks/fixture |
 
 ### Reads
 
 | Check | Status |
 | --- | --- |
-| Verify file read: offset 0, nonzero, final partial, EOF (both providers) | Not executed live; Passed with mocks only |
-| Zero-byte file | Not executed live; Passed with fixture only |
-| File > 4 MiB through the drive | Not executed live; Passed with fixture only (9 MiB, 512 MiB, 5 GiB) |
-| File > 4 GiB through the drive | Not executed live; Passed with fixture only (5 GiB + 777 B) |
-| SHA-256 of a full copy out of the drive equals the original | Not executed live; **Passed with fixture only** (CopyFile and Explorer's shell copy engine) |
+| Offset 0, nonzero offset, final partial range, EOF (both providers) | **Passed live through the mounted drive** (`hd-small.bin`: 100 B at 0, 500 B at 100, 100 of 500 B at 900, 0 B at 1000). The app's "Verify file read" button itself: not executed live |
+| Zero-byte file | **Passed live** on Google Drive; Dropbox copy has no `hd-empty.bin` (not uploaded by the web uploader, to be confirmed by the user) |
+| File > 4 MiB through the drive | **Passed live** (5 MiB and 7 MiB files, both providers; read across the 4 MiB chunk boundary exact) |
+| File > 4 GiB through the drive | Not executed live (no > 4 GiB test file uploaded); Passed with fixture only (5 GiB + 777 B) |
+| SHA-256 of a full copy out of the drive equals the original | **Passed live, both providers**: all 12 (Google) / 11 (Dropbox) test files read in full, plus CopyFile of `hd-5mib.bin` |
 
 ### Cache
 
 | Check | Status |
 | --- | --- |
-| Dropbox revision proof on partial downloads (`Dropbox-API-Result` on 206) | **Not executed** (no Dropbox app). The decision stays: admit only when the response proves the revision; otherwise bypass (`revision_unconfirmed`). Record template: [live-verification.md §4](live-verification.md#4-dropbox-cache-eligibility-record) |
-| Google: no persistent content written | Passed with fixture only (cache bytes 0 for every Google read; chunk count unchanged) and mocks |
-| No plaintext content files in the cache directory | **Passed live** for the local mechanism (real encrypted cache; a 4 KiB run of the cached file's bytes searched in every cache file: not found) |
+| Dropbox revision proof on partial downloads (`Dropbox-API-Result` on 206) | **Passed live: Dropbox proves the revision.** Requested `rev:`-pinned ranges of `hd-5mib.bin` (bytes 0–4,194,303 and 4,194,304–5,242,879) were **admitted**: two encrypted chunk files appeared (4,194,336 B and 1,048,608 B = chunk + 32 B AES-GCM overhead). The agent admits only when the 206 response's `Dropbox-API-Result` carries the requested `rev` and size, so the proof was present. The returned bytes' SHA-256 equal the local original for all three ranges read, including a range answered from the cache. Before the Batch 10 fix no session key reached the agent for mounted reads, so nothing was cached |
+| Google: no persistent content written | **Passed live**: 0 cache files before and after every Google read |
+| No plaintext content files in the cache directory | **Passed live**: a 4 KiB run of `hd-5mib.bin` searched in every live `.hdc` file: not found (and in the fixture/DPAPI check) |
 
 ### Windows key protection
 
@@ -83,13 +91,13 @@ running as the same Windows user.**
 
 | Check | Status | Evidence |
 | --- | --- | --- |
-| Unmount while a read is in progress | Passed with fixture only | read failed `ECANCELED`, VFS exited in 80 ms |
-| Logout / account disconnect during a large read | Not executed live (needs sign-in); the same agent paths (revoke, `credentials/clear`) Passed with mocks |
+| Unmount while a read is in progress | **Passed live** (and with fixture) | live: the in-flight Google read was cancelled (agent `cancelled`, VFS `unmounting`), the drive was gone within 2 s, the agent closed 2 read handles and revoked the capability; after Mount, reads succeeded again |
+| Logout / account disconnect during a large read | Not executed live (the user chose to run these themselves; results not recorded); the same agent paths Passed with mocks |
 | Agent killed mid-read | Passed with fixture only | read failed after 3 ms; VFS self-unmounted (`agent-unreachable`) after ~37 s |
 | VFS killed mid-read | Passed with fixture only | drive letter removed by WinFsp/Windows |
-| Desktop ("Electron") process killed | Passed with fixture only | a test process standing in for Electron (owns agent + VFS by pipes) killed: VFS and agent exited by themselves in 848 ms; no orphan. Real Electron crash: not executed |
+| Desktop ("Electron") process killed | Passed with fixture only; live partially | fixture: VFS and agent exited by themselves in 848 ms. Live: stopping the dev app three times (process-tree stop) left no drive, VFS or agent JVM. A Task Manager kill of only the Electron process: not executed |
 | Backend stopped mid-read | Passed with fixture only | reads on an open file continued (512 MiB completed); a new open failed in 6 ms; after restart the same file opened |
-| Network disconnected mid-read, then restored | Passed with fixture only (simulated by the fixture provider cutting connections) | read failed after 618 ms (no hang, no zero-fill); new open after restore exact. Real adapter disconnect: not executed |
+| Network disconnected mid-read, then restored | Passed with fixture only | read failed after 618 ms (no hang, no zero-fill); new open after restore exact. Live: not executed (the PC is on Ethernet; toggling Wi-Fi had no effect; the user will check) |
 | Provider token expiry during a long read → one renewal | Passed with fixture only | a 100 s credential was renewed exactly once during a 5 GiB read |
 | No orphaned agent/VFS, no stuck mount, only owned processes terminated | Passed with fixture only; one defect fixed (javapath launcher, below) | |
 
@@ -97,7 +105,8 @@ running as the same Windows user.**
 
 | Check | Status |
 | --- | --- |
-| Mount/unmount from the real desktop UI with a signed-in user | Not executed (needs live sign-in) |
+| Mount/unmount from the real desktop UI with a signed-in user | **Passed live** (several cycles) |
+| Read-only enforcement on the live drive (create, delete, mkdir) | **Passed live** |
 
 ## Tested applications (synthetic, non-sensitive files via the fixture provider)
 
@@ -117,6 +126,20 @@ agent; repeated reads answered by **Windows' own cache never reach the VFS** and
 | VLC 3 | Play/seek a 7 MB WAV | 66–95 | 0 (cached) | ~650 KB each | – |
 | VLC + CopyFile concurrently | Two apps read the same file; copy SHA-256 equal | 95 | 0 | 7,700,672 | – |
 | .NET `File.ReadAllText` | Read a UTF-8 text file exactly | 327 | 1,328,888 | 1,392,112 | – |
+
+### Live applications (real Google Drive / Dropbox files through the drive)
+
+| Application (how driven) | Google Drive | Dropbox |
+| --- | --- | --- |
+| Windows Imaging Component (decode `hd-test.png`) | Pass | Pass |
+| Explorer zip folder (list `hd-test.zip`) | Pass | Pass |
+| Microsoft Edge headless (open + print `hd-test.pdf`) | Pass (9.0 s) | Pass (3.2 s) |
+| VLC dummy interface (open, seek 0/30/5 s in `hd-test.mp4`) | Pass, 37–44 s each (uncached; see measurements) | Pass, 40–49 s uncached → **0.2–1.5 s** with the cache working |
+| VLC dummy interface (`hd-test.wav` from 25 s) | **Failed: > 90 s** (uncached small reads) | Failed uncached; **0.2 s** with the cache working |
+
+VLC with dummy outputs reaches end-of-stream without real-time playback; its verbose log is
+identical for the local original and the drive file (mp4 demux, frames decoded, EOF, 0 errors).
+Visible playback in a player: not tested.
 
 **Not tested (no compatibility claimed):** interactive use of Notepad, Paint, Photos, Acrobat,
 Windows Media Player, Explorer drag-out, the Explorer preview pane, Office, memory-mapped workloads,
@@ -143,6 +166,21 @@ are **not measured** (no credentials).
 The Dropbox random-access cost is by design (Batch 7: whole-chunk caching) and matters for video
 seeking: each cold seek on Dropbox downloads up to 4 MiB (8 MiB across a boundary).
 
+### Live measurements (this PC, real providers, 2026-11-28)
+
+| Metric | Google Drive (uncached) | Dropbox, uncached (before the fix) | Dropbox, encrypted cache |
+| --- | --- | --- | --- |
+| Open a file (backend metadata + first credential use) | 1.7 s | 1.9 s | 1.5 s |
+| Each read that reaches the provider | ~1.1 s (0.97–1.17) | ~1.1 s (1.05–1.59) | first read of a chunk 4.9 s (whole 4 MiB) |
+| Scattered 4 KiB reads, median | 1,087 ms | 1,145 ms | **19 ms** |
+| Sequential 2 MiB in 64 KiB reads | 0.05 MiB/s | 0.05 MiB/s | **2.72 MiB/s** |
+| Full-file first read (readFile) | 0.29–0.38 MiB/s | 0.33–0.36 MiB/s | – |
+| Reference: one complete new HTTPS request (curl, unauthenticated) | 0.28 s | 0.63–1.23 s | – |
+
+HyperDrive's local overhead per read is ~4 ms (fixture); the rest is provider round-trip time. With
+no read-ahead (by design) and no Google cache (by rule), every small uncached read costs one
+provider request, so applications that read in many small pieces are slow on Google Drive.
+
 ## Defects found in Batch 10
 
 | # | Defect | Severity | Status |
@@ -152,8 +190,13 @@ seeking: each cold seek on Dropbox downloads up to 4 MiB (8 MiB across a boundar
 | 3 | **Possible renewal loop:** a credential with < 2 min left requested a background renewal on every read; a short-lived answer would repeat it | Low (no current trigger: the backend guarantees ≥ 5 min) | **Fixed:** at most one renew-ahead per account per minute. Regression test |
 | 4 | Test-harness issues (not product): quiet Maven output hid a test compile error; `java` stub measured instead of the JVM; top-level `await app.whenReady()` deadlocks an Electron ESM main | – | Fixed in the harnesses |
 
-**Open (known, not fixed in this batch):** Google same-size modification not detected (documented
-design limit); Dropbox random-read amplification (design); blocking callbacks up to 45 s; per-read
+| 5 | **Live: agent cut off every request after 5 s.** The JDK server's `maxReqTime`/`maxRspTime` (which run until the response headers are sent) were set to the desktop's 5 s request timeout. The renewal long poll (25 s) was cut off, so Dropbox was never asked for a credential, and slow mounted reads failed with WinHTTP 12152 / "unexpected network error". In-process tests never saw it (the property is read once per JVM; fixture runs used 30 s) | **High** (Dropbox reads failed live) | **Fixed**: 120 s backstop above every handler's own bound. Regression test in a real separate agent process (failed at ~6 s before, passes now) |
+| 6 | **Live: mounting never started the cache session**, so every mounted Dropbox read bypassed the encrypted cache (`cache_key_unavailable`) unless Verify read or the cache page had run | Medium (no caching, ~50× slower Dropbox reads) | **Fixed**: the coordinator hands the key to the agent before mounting (best effort; uncached if unavailable). Tests |
+| 7 | **Diagnosability:** agent and VFS diagnostics were kept only in memory, so a live read failure couldn't be explained | Low | **Fixed** for development builds: redacted lines are mirrored to the main-process console. Packaged builds unchanged |
+
+**Open (known, not fixed in this batch):** **uncached reads cost one provider round trip each (~1 s live), so Google Drive is slow
+for small-read applications (VLC WAV seek timed out)**; Google same-size modification not detected
+(documented design limit); Dropbox random-read amplification (design); blocking callbacks up to 45 s; per-read
 application cancellation not propagated; Disconnect unmounts the whole drive; files shown offline.
 
 ## Security review (Batch 10)
@@ -219,7 +262,21 @@ node vfs\tests\key-protection-check.mjs agent desktop                       # re
 
 ## Remaining unverified items
 
-Everything in the matrix marked Not executed, chiefly: live Google/Dropbox sign-in, browsing,
-reads, Dropbox revision proof on ranged downloads (cache decision evidence), live application use,
-real network loss, real Electron crash, logout/disconnect during a live read, and the 7-day
-Testing-mode reconnect.
+Everything in the matrix marked Not executed, chiefly: returning sign-in and logout (user to
+check), logout/disconnect during a live read, real network loss (Ethernet), a Task Manager kill of
+the app, files > 4 GiB on a real provider, special-character names created in the web UIs,
+Verify-read button live, interactive applications (Notepad, Photos, Acrobat, Media Player, preview
+pane, drag-out), and the 7-day Testing-mode reconnect.
+
+## Batch 10.5 streaming (2026-11-28)
+
+| Check | Result |
+| --- | --- |
+| SHA-256 of all HD-Test files through the drive with read-ahead on, both providers | **Passed live** |
+| Offsets / final partial / EOF / 4 MiB boundary with read-ahead on | **Passed live** |
+| Cache rules unchanged: Dropbox revision-proven admission; Google writes no cache file | **Passed live** |
+| VLC real-frame playback from start and after seek, index at start and end, both providers | **Passed live** (numbers in performance.md) |
+| Several minutes smooth playback | Paced reader 120 s live: Google 1 stall (0.1 s), Dropbox 0; VLC watched 30 s per run at full speed. Longer VLC sessions: **Not executed** |
+| Memory limits, no leaks after close/unmount/revoke, cancellation, seek-away, `file_changed`, single renewal, 429/403/5xx back-off | **Passed with mocks only** (unit tests) and **Passed with fixture only** (stream-fixture-bench) |
+| 429 + Retry-After from a real provider | **Not executed** (no rate limit was hit live) |
+| Logout / disconnect / agent restart during read-ahead, live | **Not executed live** (unit + fixture only) |

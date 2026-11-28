@@ -11,9 +11,11 @@ to be downloaded in full first.
 > **agent** reads file contents directly from the providers in bounded 4 MiB pieces, with an
 > encrypted cache for eligible Dropbox reads, and a **WinFsp drive** (default `H:`) shows your
 > accounts in Explorer and lets applications **read** files on demand. Nothing can be written.
-> Verified with a deterministic **fixture** provider on a real WinFsp mount; live Google Drive and
-> Dropbox use has **not** been tested with real credentials yet, and no application compatibility
-> beyond Windows file APIs, CopyFile and Node/.NET readers is claimed. See
+> Verified live with real Google Drive and Dropbox test accounts (sign-in, browsing, reads through
+> the drive with SHA-256 equality; see [docs/verification.md](docs/verification.md)) and with a
+> deterministic fixture provider. Application compatibility is claimed only for what was run:
+> Windows file APIs, Explorer copy/properties/zip folder, the Windows image decoder, Edge (PDF) and
+> VLC (open/seek, headless). See
 > [docs/progress.md](docs/progress.md).
 
 The launch website is a separate project and is not part of this repository.
@@ -100,10 +102,12 @@ The launch website is a separate project and is not part of this repository.
   - Details: [docs/virtual-drive.md](docs/virtual-drive.md) ·
     [ADR 0004](docs/adr/0004-vfs-transport-and-scoped-metadata-authorization.md).
 
-- **Batch 10 (verification and hardening, in progress):** reliability, application and real
-  Windows key-protection checks on a real mount ([docs/verification.md](docs/verification.md));
-  three defects fixed (orphaned JVM via the Java launcher, overstated download counters, a possible
-  renewal loop). **Live Google Drive and Dropbox checks are still pending OAuth configuration.**
+- **Batch 10 (verification and hardening):** first **live** runs against real Google Drive and
+  Dropbox accounts: sign-in, separate connections, browsing, and files read through the mounted
+  drive with SHA-256 equality on both providers; Dropbox proves file revisions, so its chunks are
+  cached. Six defects fixed, including two found only live (agent cut off requests after 5 s;
+  mounting never started the cache). Measured: uncached reads cost ~1 s each, so Google Drive is slow
+  for apps that read in small pieces. Full record: [docs/verification.md](docs/verification.md).
 - **Batch 9 (file content through the drive):**
   - Applications can read files on the mounted drive. The VFS asks the agent for byte ranges
     through **opaque, agent-owned read handles**; the agent reads them with the existing Batch 6/7

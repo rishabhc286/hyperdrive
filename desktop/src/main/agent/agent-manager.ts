@@ -47,7 +47,9 @@ export type AgentPostPath =
   // Batch 9: credential renewal for mounted reads (administration; launch secret)
   | '/local/v1/vfs/credential-requests'
   | '/local/v1/vfs/mount/credential'
-  | '/local/v1/vfs/mount/credential-failed';
+  | '/local/v1/vfs/mount/credential-failed'
+  // Batch 10.5: streaming settings (administration; launch secret)
+  | '/local/v1/vfs/streaming';
 
 export interface AgentPostResponse {
   readonly status: number;

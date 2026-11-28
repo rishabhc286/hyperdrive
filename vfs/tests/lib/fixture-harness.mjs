@@ -89,10 +89,15 @@ export async function startBackend(files, { missing = [] } = {}) {
 }
 
 /** The real agent via its TEST-ONLY fixture entry point. */
-export async function startAgent(agentDir, files, tokens, { dataDir } = {}) {
+/**
+ * `network` (fake provider only): {latencyMs, bytesPerSecond, rateLimitEvery}. `requestTimeoutMs`
+ * defaults to the desktop's real 5000 (Batch 10 lesson: 30000 hid the server-cutoff defect).
+ */
+export async function startAgent(agentDir, files, tokens, { dataDir, network, logLevel = 'INFO', requestTimeoutMs = 5000 } = {}) {
   const work = mkdtempSync(join(tmpdir(), 'hd-fixture-'));
   const specPath = join(work, 'fixture-spec.json');
   writeFileSync(specPath, JSON.stringify({
+    network: network ?? {},
     googleToken: tokens.google, dropboxToken: tokens.dropbox, dropboxRootNamespace: '777',
     files: files.map(({ id, provider, size, seed, rev, delayMs, source }) => ({ id, provider, size, seed: seed ?? 0, rev, delayMs: delayMs ?? 0, ...(source ? { source } : {}) }))
   }));
@@ -102,7 +107,7 @@ export async function startAgent(agentDir, files, tokens, { dataDir } = {}) {
   const proc = spawn(process.env.JAVA_HOME ? join(process.env.JAVA_HOME, 'bin', 'java.exe') : 'java', ['-cp', classpath, 'com.hyperdrive.agent.FixtureAgentMain', specPath], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
   const agent = { proc, work, secret, err: '', exited: new Promise((r) => proc.on('exit', r)) };
   proc.stderr.on('data', (c) => (agent.err += c));
-  proc.stdin.write(`${JSON.stringify({ protocolVersion: 1, secret, dataDir: dataDir ?? join(work, 'agent'), logLevel: 'INFO', requestTimeoutMs: 30000 })}\n`);
+  proc.stdin.write(`${JSON.stringify({ protocolVersion: 1, secret, dataDir: dataDir ?? join(work, 'agent'), logLevel, requestTimeoutMs })}\n`);
   agent.port = await new Promise((r, j) => {
     let out = '';
     proc.stdout.on('data', (c) => {
@@ -123,6 +128,7 @@ export async function startAgent(agentDir, files, tokens, { dataDir } = {}) {
   agent.admin = (path, body, t) => agent.call('POST', path, body, t);
   agent.stats = async () => (await agent.call('GET', '/local/v1/vfs/status')).body.reads;
   agent.network = (state) => fetch(`http://127.0.0.1:${agent.providerPort}/fixture/network?state=${state}`).then((r) => r.json());
+  agent.providerStats = () => fetch(`http://127.0.0.1:${agent.providerPort}/fixture/stats`).then((r) => r.json());
   return agent;
 }
 

@@ -3,6 +3,8 @@ import { AgentStatusCard, agentStateLabel } from './AgentStatusCard';
 import type { SafeUser } from '../../shared/auth';
 import type { StorageApi, StorageProvider } from '../../shared/storage';
 import type { CacheApi } from '../../shared/cache';
+import type { StreamingApi } from '../../shared/streaming';
+import { StreamingMetrics, StreamingSettingsPanel } from './StreamingPanels';
 import { CacheMetrics, CacheSettingsPanel } from './CachePanels';
 import type { VirtualDriveApi } from '../../shared/vfs';
 import { VirtualDriveCard } from './VirtualDriveCard';
@@ -30,6 +32,7 @@ interface SectionViewProps {
   readonly onNavigate: (section: SectionId) => void;
   readonly storage: StorageApi;
   readonly cache: CacheApi;
+  readonly streaming: StreamingApi;
   readonly vfs: VirtualDriveApi;
   readonly accounts: AccountsState;
   readonly onReloadAccounts: () => void;
@@ -70,9 +73,9 @@ export function SectionView(props: SectionViewProps) {
         />
       );
     case 'performance':
-      return <Performance cache={props.cache} />;
+      return <Performance cache={props.cache} streaming={props.streaming} />;
     case 'settings':
-      return <Settings user={props.user} backendStatus={props.backendStatus} agentStatus={props.agentStatus} cache={props.cache} />;
+      return <Settings user={props.user} backendStatus={props.backendStatus} agentStatus={props.agentStatus} cache={props.cache} streaming={props.streaming} />;
   }
 }
 
@@ -165,15 +168,15 @@ function backendDescription(status: BackendStatus): string {
   }
 }
 
-function Performance({ cache }: { cache: CacheApi }) {
+function Performance({ cache, streaming }: { cache: CacheApi; streaming: StreamingApi }) {
   return (
     <section aria-labelledby="performance-title">
       <h1 id="performance-title">Performance</h1>
       <p className="muted small">
-        Real counters from the local agent's chunk cache. They come only from “Verify file read” diagnostics today:
-        the virtual drive shows metadata only (no content reads yet), there is no playback or prefetching, and no
-        throughput is measured.
+        Real counters from the local agent: the streaming memory buffer and the encrypted file cache. They count reads
+        through the virtual drive and “Verify file read”, and reset when the agent restarts.
       </p>
+      <StreamingMetrics streaming={streaming} />
       <CacheMetrics cache={cache} />
     </section>
   );
@@ -183,16 +186,19 @@ function Settings({
   user,
   backendStatus,
   agentStatus,
-  cache
+  cache,
+  streaming
 }: {
   user: SafeUser;
   backendStatus: BackendStatus;
   agentStatus: AgentStatus | null;
   cache: CacheApi;
+  streaming: StreamingApi;
 }) {
   return (
     <section aria-labelledby="settings-title">
       <h1 id="settings-title">Settings</h1>
+      <StreamingSettingsPanel streaming={streaming} />
       <CacheSettingsPanel cache={cache} />
       <h2 className="subheading">Account</h2>
       <dl className="facts">

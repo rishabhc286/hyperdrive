@@ -55,6 +55,13 @@ export interface VirtualDriveDeps {
   readonly pump?: { start(generation: number): Promise<void>; stop(): void };
   /** Batch 9: the agent's GET /local/v1/vfs/status body (counters only), or null when unavailable. */
   readonly readStatus?: () => Promise<unknown>;
+  /**
+   * Batch 10 fix: hands the user's cache key to the agent before mounting (as Verify read does), so
+   * eligible mounted Dropbox reads can use the encrypted cache. False/failure = reads stay uncached.
+   */
+  readonly ensureCacheSession?: () => Promise<boolean>;
+  /** Batch 10.5: pushes the saved streaming settings to the agent before mounting (best effort). */
+  readonly applyStreaming?: () => Promise<boolean>;
 }
 
 type Internal = 'idle' | 'mounting' | 'mounted' | 'unmounting' | 'failed';
@@ -164,6 +171,10 @@ export class VirtualDriveCoordinator {
     this.error = null;
     this.emit();
     try {
+      // Best effort: without a cache session the drive still works, uncached.
+      await (this.deps.ensureCacheSession?.() ?? Promise.resolve(false)).catch(() => false);
+      // Best effort too: a restarted agent starts from its own safe defaults.
+      await (this.deps.applyStreaming?.() ?? Promise.resolve(false)).catch(() => false);
       const grant = await this.deps.issueGrant();
       const created = await this.deps.agent.post('/local/v1/vfs/mount', {
         userId,

@@ -56,6 +56,8 @@ public final class Agent {
     public static final int EXIT_SERVER = 4;
 
     private static final int MAX_CONTROL_LINE = 1024;
+    /** Backstop for the JDK server's request/response time; above every handler's own bound. */
+    static final long MIN_SERVER_REQUEST_SECONDS = 120;
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
     private final InputStream stdin;
@@ -126,7 +128,12 @@ public final class Agent {
         log.configure(bootstrap.logLevel(), bootstrap.secret());
 
         // Server-side limits on the JDK HTTP server (seconds; read once when the server class initializes).
-        long seconds = Math.max(1, bootstrap.requestTimeout().toSeconds());
+        // maxReqTime runs from the start of a request until its response headers are sent, i.e. it
+        // includes the handler's own work. It is a backstop only: every handler has a tighter bound of
+        // its own (mounted read 45 s incl. renewal wait, renewal long poll 25 s, provider reads 30 s per
+        // attempt), so it must never be shorter than those. Batch 10 defect: it was the desktop's 5 s
+        // request timeout and cut off long polls and slow mounted reads in the real app.
+        long seconds = Math.max(MIN_SERVER_REQUEST_SECONDS, bootstrap.requestTimeout().toSeconds());
         System.setProperty("sun.net.httpserver.maxReqTime", Long.toString(seconds));
         System.setProperty("sun.net.httpserver.maxRspTime", Long.toString(seconds));
         System.setProperty("sun.net.httpserver.maxReqHeaders", "64");
@@ -150,12 +157,14 @@ public final class Agent {
             try {
                 ProviderReader provider = new ProviderReader(endpoints, Duration.ofSeconds(5), providerRequestTimeout,
                         sleeper);
+                provider.perf(log::debug);
                 // Encrypted chunk cache under the agent's own data directory (inert until a key arrives).
                 cache = new ChunkCache(bootstrap.dataDir().resolve("cache"), provider, log::info);
                 reads = new ReadService(credentials, provider, cache);
                 vfs = new VfsMetadataService(metadataSource, clock);
                 broker = new CredentialBroker(credentials, clock);
                 vfsReads = new VfsReadService(reads, broker, metadataSource, clock);
+                vfsReads.perf(log::debug);
                 Map<String, LocalApiServer.PostRoute> posts = new HashMap<>();
                 posts.put("/local/v1/credentials", this::installCredential);
                 posts.put("/local/v1/credentials/clear", this::clearCredentials);
@@ -172,6 +181,8 @@ public final class Agent {
                 posts.put("/local/v1/vfs/credential-requests", this::vfsCredentialRequests);
                 posts.put("/local/v1/vfs/mount/credential", this::vfsInstallCredential);
                 posts.put("/local/v1/vfs/mount/credential-failed", this::vfsCredentialFailed);
+                // Batch 10.5: memory-only buffer and read-ahead limits (validated; off switch).
+                posts.put("/local/v1/vfs/streaming", this::vfsStreaming);
                 server = LocalApiServer.start(bootstrap.secret(),
                         Map.of("/local/v1/health", () -> new LocalApiServer.Response.Json(200, health()),
                                 "/local/v1/status", () -> new LocalApiServer.Response.Json(200, status()),
@@ -774,6 +785,26 @@ public final class Agent {
             return readError(e);
         } catch (IllegalArgumentException e) {
             return badRequest("invalid_request");
+        }
+    }
+
+    private LocalApiServer.Response vfsStreaming(JsonNode body) {
+        if (!onlyFields(body, Set.of("enabled", "bufferBytesPerHandle", "bufferBytesTotal", "readAheadBytes"))
+                || !body.path("enabled").isBoolean() || !body.path("bufferBytesPerHandle").isIntegralNumber()
+                || !body.path("bufferBytesTotal").isIntegralNumber() || !body.path("readAheadBytes").isIntegralNumber()) {
+            return badRequest("invalid_request");
+        }
+        try {
+            com.hyperdrive.agent.vfs.StreamingSettings s = com.hyperdrive.agent.vfs.StreamingSettings.validated(
+                    body.path("enabled").asBoolean(), body.path("bufferBytesPerHandle").asLong(),
+                    body.path("bufferBytesTotal").asLong(), body.path("readAheadBytes").asLong());
+            vfsReads.applySettings(s);
+            log.info("Streaming settings: enabled=" + s.enabled() + " perHandle=" + s.bufferBytesPerHandle() + " total="
+                    + s.bufferBytesTotal() + " readAhead=" + s.readAheadBytes());
+            return new LocalApiServer.Response.Json(200, Map.of("enabled", s.enabled(), "bufferBytesPerHandle",
+                    s.bufferBytesPerHandle(), "bufferBytesTotal", s.bufferBytesTotal(), "readAheadBytes", s.readAheadBytes()));
+        } catch (ReadException e) {
+            return readError(e);
         }
     }
 

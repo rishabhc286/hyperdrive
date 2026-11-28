@@ -69,6 +69,47 @@ class AgentProcessTest {
         }
     }
 
+    /**
+     * Batch 10 live defect: the JDK server's maxReqTime/maxRspTime were set to the desktop's 5 s
+     * request timeout, and maxReqTime runs until the response headers are sent. It cut off every
+     * handler that legitimately takes longer: the renewal long poll (up to 25 s) and mounted reads
+     * waiting for a credential. In-process tests never saw it (the property is read once per JVM).
+     */
+    @Test
+    void longRunningHandlersAreNotCutOffByTheBootstrapRequestTimeout() throws Exception {
+        Process process = launch();
+        String secret = AgentHarness.newSecret();
+        try {
+            OutputStream stdin = process.getOutputStream();
+            stdin.write((AgentHarness.bootstrapJson(secret, temp.resolve("agent")) + "\n").getBytes(StandardCharsets.UTF_8));
+            stdin.flush();
+            BufferedReader stdout = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8));
+            int port = AgentHarness.JSON.readTree(stdout.readLine()).get("port").asInt();
+            HttpClient http = HttpClient.newHttpClient();
+            String mount = AgentHarness.JSON.writeValueAsString(java.util.Map.of("userId", java.util.UUID.randomUUID().toString(),
+                    "backendOrigin", "http://127.0.0.1:18080", "grant", "hdm_" + "G".repeat(43),
+                    "grantExpiresAt", java.time.Instant.now().plusSeconds(600).toString()));
+            HttpResponse<String> created = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/local/v1/vfs/mount"))
+                    .header("Authorization", "Bearer " + secret).header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(mount)).timeout(Duration.ofSeconds(5)).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            long generation = AgentHarness.JSON.readTree(created.body()).get("generation").asLong();
+
+            long t0 = System.nanoTime();
+            HttpResponse<String> polled = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port
+                    + "/local/v1/vfs/credential-requests")).header("Authorization", "Bearer " + secret)
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString("{\"generation\":" + generation + "}"))
+                    .timeout(Duration.ofSeconds(40)).build(), HttpResponse.BodyHandlers.ofString());
+            long seconds = TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - t0);
+            assertThat(polled.statusCode()).isEqualTo(200);
+            assertThat(polled.body()).isEqualTo("{\"requests\":[]}");
+            assertThat(seconds).as("the long poll ran to its own 25 s bound").isGreaterThanOrEqualTo(20);
+        } finally {
+            process.destroyForcibly();
+        }
+    }
+
     @Test
     void argumentsAreRefused() throws Exception {
         String java = ProcessHandle.current().info().command().orElse("java");

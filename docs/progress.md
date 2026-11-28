@@ -1,9 +1,53 @@
 # Progress
 
-## Batch 10: verification, defect fixing and reliability hardening (2026-11-27, in progress)
+## Batch 10.5: streaming performance (2026-11-28)
 
-Full record: [verification.md](verification.md). **Live provider checks are pending the OAuth setup**
-(no Google OAuth client or Dropbox app configured yet); everything below ran on this PC.
+- Measured first (live, both providers; see [performance.md](performance.md)): Google ~1 s per
+  provider request × one request per 64 KiB read (0.05 MiB/s); Dropbox line rate (~1.86 MiB/s) with
+  no overlap between 4 MiB chunks; the agent's own overhead 4–18 ms.
+- Implemented (ADR 0006, approved rule changes A and B): memory-only per-handle buffer, bounded
+  sequential read-ahead with cancellation and back-off, Settings → Streaming (on by default, off
+  switch, validated bounds), Performance → Streaming buffer counters. Rule C (provider requests
+  > 4 MiB) not implemented: 4 MiB already reaches the line rate.
+- New tests: agent `StreamBufferTest` (11), `VfsStreamingTest` (6), settings route test; desktop
+  store, IPC validation, mount hook and panel tests; fake-provider WinFsp bench
+  `vfs/tests/stream-fixture-bench.mjs` (labelled fake). Live before/after in performance.md.
+- Live results (cold cache, streaming off → on): Google VLC first frame 75–135 s → 11.5–20.1 s and
+  playback ≈ 60 % → full speed; Google paced reader 133 → 1 stall; Google 8 MiB in 64 KiB reads
+  157 s → 6.5 s; Dropbox first frame 3.7–12.6 s → 3.3–7.9 s, paced reader 5 → 0 stalls. SHA-256 of
+  all test files exact on both providers with read-ahead on; cache rules unchanged (Google 0 files).
+- Found on the way: the VLC "Received first picture" log marker is unreliable headless (it reported
+  "no picture" for runs that were decoding); a replay of VLC's 2,587 reads was byte-exact; the video
+  bench now proves frames with VLC's scene filter. Fixture provider gained `retryAfterSeconds`.
+- Limitations: cold open ~1.7–1.9 s; Dropbox cold reads wait for a full 4 MiB chunk; read-ahead can
+  fire on short runs around scattered reads (Dropbox: 43.5 MiB fetched for 32 KiB in the bench);
+  `final.mp4` (1.93 MiB/s) exceeds the line rate; Java heap buffer is not secure memory.
+
+## Batch 10: verification, defect fixing and reliability hardening (2026-11-27 – 2026-11-28)
+
+Full record: [verification.md](verification.md).
+
+### Live verification (2026-11-28, real Google Drive and Dropbox)
+
+- Setup with the user: dedicated Google Cloud project (Testing mode, two test users), Dropbox
+  development app, private env script outside the repo, non-sensitive test files with a SHA-256
+  manifest.
+- **Passed live:** Google sign-in + onboarding, session refresh (4 rotations), separate Drive and
+  Dropbox connections, mount/unmount from the app, both account folders without personal data,
+  root/nested/250-file (pagination)/Unicode listings, **SHA-256 equality of every test file read
+  through the drive and of CopyFile copies, on both providers**, offset/final-partial/EOF/chunk
+  boundary reads, zero-byte file (Google), read-only enforcement, Google writes no cache files,
+  **Dropbox proves the revision on ranged downloads (chunks admitted to the encrypted cache)**, no
+  plaintext in the cache, unmount during a read, Edge PDF, WIC image decode, Explorer zip folder,
+  VLC open/seek.
+- **Found live and fixed:** the agent's HTTP server cut off requests after 5 s (broke Dropbox
+  credential renewal and slow reads); mounting never started the cache session (Dropbox reads were
+  never cached); agent/VFS diagnostics invisible (now mirrored in development builds).
+- **Measured live:** ~1.1 s per uncached provider read; Dropbox with the cache: 19 ms scattered
+  reads, 2.72 MiB/s sequential; Google (uncached) stays at ~0.05 MiB/s for 64 KiB sequential reads.
+- **Not executed live:** returning sign-in, logout and disconnect during reads, network loss,
+  Task Manager kill (the user is checking these), > 4 GiB provider file, special-name items,
+  interactive apps, 7-day reconnect.
 
 ### Baseline
 
@@ -31,16 +75,17 @@ restart, encrypted cache hit, corrupted/truncated/missing key, plaintext scan). 
 | Check | Result |
 | --- | --- |
 | Backend `mvnw verify` | 228 passed |
-| Agent `mvnw verify` | 113 passed (+2 regression tests) |
+| Agent tests | 114 passed (+3 regression tests: renew-ahead bound, shared-fetch attribution, long handlers in a real process) |
 | Desktop typecheck, lint, build | Pass |
-| Desktop Vitest | 298 passed (+2 `taskkill` argv tests) |
+| Desktop Vitest | 300 passed (+2 `taskkill` argv tests, +2 cache-session-on-mount tests) |
 | Native build and `hdvfs_tests` | Pass; 43 tests |
 | `reliability-check.mjs` | Passed on this PC: 20/20 (fixture provider) |
 | `app-compat-check.mjs` | Passed on this PC: 21/21 (synthetic files, fixture provider) |
 | `key-protection-check.mjs` | **Passed live** (real DPAPI): 11/11 |
 | `content-mount-check.mjs`, `agent-mount-check.mjs`, `fixture-mount-check.mjs` | Re-run after this batch's fixes: 44/44, 13/13, 24/24 |
 | `npm audit` (desktop), OSV (84 Maven artifacts) | 0 known vulnerabilities; native deps not scanned |
-| Live Google/Dropbox sign-in, browsing, reads, cache evidence, live apps | **Not executed:** OAuth not configured |
+| `live-drive-check.mjs` (real providers) | 57/61 first full pass (failures: missing Dropbox `hd-empty.bin`; VLC WAV seek > 90 s uncached); Dropbox cache evidence and VLC re-run passed after the fixes |
+| Agent `AgentProcessTest` (new: long handlers not cut off) | Failed before the fix (~6 s), passes after |
 
 ## Batch 9: read-only file content through the mounted drive (2026-11-27)
 

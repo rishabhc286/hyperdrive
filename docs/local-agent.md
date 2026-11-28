@@ -295,7 +295,26 @@ Two separate credentials, neither accepted on the other's routes:
 
 ## Not implemented
 
-- Prefetching, full-file downloads and playback.
+- Full-file downloads, read-ahead for random access, provider requests above 4 MiB.
 - Writes and staging.
 - A Windows service, auto-start at login, an installer, and a bundled JRE.
 - Background sync and metrics.
+
+## Streaming buffer and read-ahead (Batch 10.5)
+
+`vfs/StreamBuffer` (one per mounted read handle) and `vfs/StreamPool` (global limits, read-ahead
+executors, per-account back-off, counters); design in ADR 0006, numbers in docs/performance.md.
+
+- Blocks: 512 KiB (Google Drive), 4 MiB (Dropbox = cache chunk). Misses and read-ahead go through
+  the handle's normal validated read (credentials, renewal, version checks, cache admission).
+- Limits: per open file 64 MiB (8–256), all files 256 MiB (32 MiB–1 GiB), read-ahead window 16 MiB
+  (0–64, ≤ half the per-file limit); read-ahead requests ≤ 2 per file, 3 per account, 4 overall.
+- Back-off for read-ahead: rate limit max(30 s, Retry-After), server error/timeout 15 s, busy 1 s.
+- Admin route (launch secret): `POST /local/v1/vfs/streaming` with exactly
+  `{enabled, bufferBytesPerHandle, bufferBytesTotal, readAheadBytes}` (400 on anything else);
+  the desktop pushes the saved settings before each mount and on change. The agent starts with the
+  defaults. `GET /local/v1/vfs/status` → `reads.streaming`: settings, `bytesHeld`,
+  `bytesRequested`, `bytesFromBuffer`, `readAheadBytesFetched`, `readAheadBytesWasted`,
+  `readAheadRequests`, `readAheadInFlight`, `readAheadBackoffs`, `unbufferedFallbacks`.
+- DEBUG log lines `perf provider-request …` / `perf mounted-read …` (timings, sizes, provider,
+  HTTP version; never ids, names, tokens or contents) for measurements. Off at the default INFO level.

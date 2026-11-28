@@ -3,6 +3,7 @@ import type { SafeUser } from '../../shared/auth';
 import type { AgentApi } from '../../shared/agent';
 import type { StorageApi } from '../../shared/storage';
 import type { CacheApi } from '../../shared/cache';
+import type { StreamingApi } from '../../shared/streaming';
 import type { VirtualDriveApi } from '../../shared/vfs';
 import { useAgentStatus } from './useAgentStatus';
 import { BackendIndicator, BrandMark } from './BackendIndicator';
@@ -17,6 +18,7 @@ export interface ShellProps {
   readonly onSignOut: () => void;
   readonly storage: StorageApi;
   readonly cache: CacheApi;
+  readonly streaming: StreamingApi;
   readonly vfs: VirtualDriveApi;
   readonly agent: AgentApi;
   /** Test hook: connection status polling interval. */
@@ -24,7 +26,7 @@ export interface ShellProps {
 }
 
 /** The signed-in application layout. */
-export function Shell({ user, backendStatus, onRecheckBackend, onSignOut, storage, agent, cache, vfs, pollIntervalMs }: ShellProps) {
+export function Shell({ user, backendStatus, onRecheckBackend, onSignOut, storage, agent, cache, streaming, vfs, pollIntervalMs }: ShellProps) {
   const agentState = useAgentStatus(agent);
   const [active, setActive] = useState<SectionId>('overview');
   // Owned here so a pending connection keeps polling while the user switches sections.
@@ -77,6 +79,7 @@ export function Shell({ user, backendStatus, onRecheckBackend, onSignOut, storag
             onNavigate={setActive}
             storage={storage}
             cache={cache}
+            streaming={streaming}
             vfs={vfs}
             agentStatus={agentState.status}
             agentRestarting={agentState.restarting}

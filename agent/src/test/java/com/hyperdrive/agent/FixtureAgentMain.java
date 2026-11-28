@@ -47,6 +47,21 @@ public final class FixtureAgentMain {
      * bytes, like a dropped connection.
      */
     private static volatile boolean networkDown;
+    /**
+     * Test-only network model (spec "network": {latencyMs, bytesPerSecond, rateLimitEvery, retryAfterSeconds}): a fixed
+     * delay before each content response's headers, a per-response bandwidth cap, and every N-th
+     * content request answered 429 with Retry-After (0 = never). Lets fake-provider measurements
+     * reproduce the latency/bandwidth seen live, clearly labeled as fake.
+     */
+    private static volatile long latencyMs;
+    private static volatile long bytesPerSecond;
+    private static volatile int rateLimitEvery;
+    private static volatile int retryAfterSeconds = 1;
+    private static final java.util.concurrent.atomic.AtomicLong contentRequests = new java.util.concurrent.atomic.AtomicLong();
+    private static final java.util.concurrent.atomic.AtomicLong rateLimited = new java.util.concurrent.atomic.AtomicLong();
+    private static final java.util.concurrent.atomic.AtomicLong bytesServed = new java.util.concurrent.atomic.AtomicLong();
+    private static final java.util.concurrent.atomic.AtomicInteger inFlight = new java.util.concurrent.atomic.AtomicInteger();
+    private static final java.util.concurrent.atomic.AtomicInteger maxInFlight = new java.util.concurrent.atomic.AtomicInteger();
 
     /** {@code source}: optional local file whose bytes are served instead of generated ones (app tests). */
     record FixtureFile(String id, String provider, long size, long seed, String rev, long delayMs, String source) {
@@ -77,6 +92,11 @@ public final class FixtureAgentMain {
         String googleToken = spec.get("googleToken").asString();
         String dropboxToken = spec.get("dropboxToken").asString();
         String namespace = spec.get("dropboxRootNamespace").asString();
+        JsonNode net = spec.path("network");
+        latencyMs = net.path("latencyMs").asLong(0);
+        bytesPerSecond = net.path("bytesPerSecond").asLong(0);
+        rateLimitEvery = net.path("rateLimitEvery").asInt(0);
+        retryAfterSeconds = Math.max(0, Math.min(3600, net.path("retryAfterSeconds").asInt(1)));
         System.err.println("[fixture] TEST-ONLY fixture provider: generated content, no Google/Dropbox access");
 
         HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getByAddress(new byte[] {127, 0, 0, 1}), 0), 64);
@@ -119,6 +139,15 @@ public final class FixtureAgentMain {
             serve(ex, f, Map.of("Dropbox-API-Result", JSON.writeValueAsString(Map.of("id", f.id(), "rev", f.rev(),
                     "size", f.size(), "name", "fixture"))));
         });
+        server.createContext("/fixture/stats", ex -> {
+            byte[] ok = ("{\"contentRequests\":" + contentRequests.get() + ",\"rateLimited\":" + rateLimited.get()
+                    + ",\"bytesServed\":" + bytesServed.get() + ",\"maxInFlight\":" + maxInFlight.get() + "}")
+                    .getBytes(StandardCharsets.UTF_8);
+            ex.sendResponseHeaders(200, ok.length);
+            try (OutputStream out = ex.getResponseBody()) {
+                out.write(ok);
+            }
+        });
         server.createContext("/fixture/network", ex -> {
             String q = String.valueOf(ex.getRequestURI().getQuery());
             networkDown = q.equals("state=down");
@@ -140,7 +169,32 @@ public final class FixtureAgentMain {
     }
 
     private static void serve(HttpExchange ex, FixtureFile f, Map<String, String> extra) throws IOException {
+        int now = inFlight.incrementAndGet();
+        maxInFlight.accumulateAndGet(now, Math::max);
+        try {
+            serveCounted(ex, f, extra);
+        } finally {
+            inFlight.decrementAndGet();
+        }
+    }
+
+    private static void serveCounted(HttpExchange ex, FixtureFile f, Map<String, String> extra) throws IOException {
         try (ex) {
+            long n0 = contentRequests.incrementAndGet();
+            if (rateLimitEvery > 0 && n0 % rateLimitEvery == 0) {
+                rateLimited.incrementAndGet();
+                ex.getResponseHeaders().add("Retry-After", String.valueOf(retryAfterSeconds));
+                error(ex, 429, "{\"error\":\"too_many_requests\"}");
+                return;
+            }
+            if (latencyMs > 0) {
+                try {
+                    Thread.sleep(latencyMs);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
             if (f.delayMs() > 0) {
                 try {
                     Thread.sleep(f.delayMs()); // the "slow file" for outstanding-read tests
@@ -185,6 +239,15 @@ public final class FixtureAgentMain {
                         throw new IOException("fixture: simulated network drop"); // closes the connection
                     }
                     out.write(buffer, 0, n);
+                    bytesServed.addAndGet(n);
+                    if (bytesPerSecond > 0) {
+                        try {
+                            Thread.sleep(Math.max(0, n * 1000L / bytesPerSecond));
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            return;
+                        }
+                    }
                     p += n;
                 }
             }

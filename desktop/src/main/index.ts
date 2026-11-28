@@ -36,6 +36,7 @@ import {
   parseListFilesPayload,
   parseOnboardingPayload,
   parseCacheBudgetPayload,
+  parseStreamingSettingsPayload,
   parseTransactionPayload,
   parseVerifyReadPayload,
   parseDriveLetterPayload
@@ -50,6 +51,8 @@ import { VfsManager } from './vfs/vfs-manager';
 import { VirtualDriveCoordinator } from './vfs/virtual-drive';
 import { VfsCredentialPump } from './vfs/credential-pump';
 import { DriveSettings } from './vfs/drive-settings';
+import { StreamingSettingsStore } from './vfs/streaming-settings';
+import { StreamingIpcChannel } from '../shared/streaming';
 import { AgentUnavailableError } from './agent/agent-manager';
 import { SessionExpiredError } from './auth/auth-manager';
 import { BackendUnreachableError } from './auth/backend-api';
@@ -150,7 +153,8 @@ function registerIpc(
   agent: AgentManager,
   reads: ReadCoordinator,
   cache: CacheCoordinator,
-  drive: VirtualDriveCoordinator
+  drive: VirtualDriveCoordinator,
+  streaming: StreamingSettingsStore
 ): void {
   // Virtual drive (Batch 8): status, mount/unmount, open the confirmed mount, drive letter only.
   handleTrusted(VirtualDriveIpcChannel.getStatus, (args) => {
@@ -182,6 +186,14 @@ function registerIpc(
     const instance = status.state === 'ready' ? agent.instanceId() : null;
     if (mountedAgentInstance !== null && instance !== mountedAgentInstance) void drive.teardown();
     mountedAgentInstance = instance;
+  });
+
+  handleTrusted(StreamingIpcChannel.getStatus, (args) => {
+    expectNoArgs(StreamingIpcChannel.getStatus, args);
+    return streaming.getStatus();
+  });
+  handleTrusted(StreamingIpcChannel.setSettings, (args) => {
+    return streaming.set(parseStreamingSettingsPayload(StreamingIpcChannel.setSettings, args));
   });
 
   handleTrusted(CacheIpcChannel.getStatus, (args) => {
@@ -358,6 +370,8 @@ function createVirtualDrive(
   api: BackendApi | null,
   auth: AuthManager,
   agent: AgentManager,
+  cache: CacheCoordinator,
+  streaming: StreamingSettingsStore,
   listAccounts: () => Promise<boolean>
 ): VirtualDriveCoordinator {
   const config = resolveVfsConfig({
@@ -376,6 +390,9 @@ function createVirtualDrive(
           spawn: (command, args) => spawn(command, [...args], { shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
         })
       : null;
+  // Development builds only: mirror the drive's diagnostics (status numbers and fixed codes; it never
+  // prints secrets) to the main-process console. Packaged builds keep them in memory only.
+  if (vfs && !app.isPackaged) vfs.log.onLine((line) => console.warn(`[hyperdrive-vfs] ${line}`));
   // Batch 9: renews delegated provider credentials for mounted reads in the main process (no renderer).
   const pump = new VfsCredentialPump({
     post: (path, body, timeoutMs, signal) => agent.post(path, body, timeoutMs, signal),
@@ -387,6 +404,8 @@ function createVirtualDrive(
   return new VirtualDriveCoordinator({
     vfs,
     pump,
+    ensureCacheSession: () => cache.ensureSession(),
+    applyStreaming: () => streaming.apply(),
     readStatus: async () => (await agent.get('/local/v1/vfs/status', 2_000)).body,
     prerequisite: () => {
       if ('missing' in config) return config.missing;
@@ -439,6 +458,9 @@ function createAgentManager(): AgentManager {
     httpPost: agentHttpPost,
     randomSecret
   });
+  // Development builds only: mirror the agent's stderr (launch secret already redacted by BoundedLog;
+  // the agent never logs tokens, handles or file names) to the main-process console.
+  if (!app.isPackaged) manager.log.onLine((line) => console.warn(`[hyperdrive-agent] ${line}`));
   manager.onChange((status) => {
     if (status.state === 'failed') {
       // Main-process console only (never the renderer): the reason code plus redacted agent stderr.
@@ -491,14 +513,20 @@ if (!app.requestSingleInstanceLock()) {
     const cache = createCacheCoordinator(auth, agent);
     const reads = createReadCoordinator(api, auth, agent, cache);
     let storage: StorageManager | null = null;
-    const virtualDrive = createVirtualDrive(api, auth, agent, async () => {
+    const agentForStreaming = agent;
+    const streaming = new StreamingSettingsStore(join(app.getPath('userData'), 'streaming-settings.json'), {
+      ready: () => agentForStreaming.snapshot().state === 'ready',
+      post: (path, body, timeoutMs) => agentForStreaming.post(path, body, timeoutMs),
+      status: async () => (await agentForStreaming.get('/local/v1/vfs/status', 2_000)).body
+    });
+    const virtualDrive = createVirtualDrive(api, auth, agent, cache, streaming, async () => {
       const result = await storage?.listAccounts();
       return !result || !result.ok || result.value.length > 0;
     });
     drive = virtualDrive;
     void virtualDrive.init();
     storage = createStorageManager(api, auth, reads, () => virtualDrive.teardown());
-    registerIpc(auth, storage, agent, reads, cache, virtualDrive);
+    registerIpc(auth, storage, agent, reads, cache, virtualDrive, streaming);
     mainWindow = createMainWindow();
     void auth.initialize();
     // The agent is independent of sign-in and of the remote backend; cloud browsing works without it.

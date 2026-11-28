@@ -60,6 +60,8 @@ public final class ProviderReader implements RangeReader {
     private final ProviderEndpoints endpoints;
     private final Duration requestTimeout;
     private final Sleeper sleeper;
+    /** Batch 10.5: per-request timing lines (DEBUG); never ids, names, tokens or bytes. */
+    private volatile java.util.function.Consumer<String> perf = m -> { };
 
     public ProviderReader(ProviderEndpoints endpoints, Duration connectTimeout, Duration requestTimeout, Sleeper sleeper) {
         this.http = HttpClient.newBuilder()
@@ -70,6 +72,10 @@ public final class ProviderReader implements RangeReader {
         this.endpoints = endpoints;
         this.requestTimeout = requestTimeout;
         this.sleeper = sleeper;
+    }
+
+    public void perf(java.util.function.Consumer<String> sink) {
+        this.perf = sink == null ? m -> { } : sink;
     }
 
     /**
@@ -121,6 +127,7 @@ public final class ProviderReader implements RangeReader {
         CompletableFuture<HttpResponse<InputStream>> future = http.sendAsync(request, HttpResponse.BodyHandlers.ofInputStream());
         cancel.attach(future);
         HttpResponse<InputStream> response;
+        long t0 = System.nanoTime();
         try {
             response = future.get(requestTimeout.toMillis(), TimeUnit.MILLISECONDS);
         } catch (TimeoutException e) {
@@ -140,6 +147,7 @@ public final class ProviderReader implements RangeReader {
             }
             throw new Retryable(new ReadException("unavailable", 502));
         }
+        long tHeaders = System.nanoTime();
         try (InputStream body = response.body()) {
             cancel.attach(body);
             int status = response.statusCode();
@@ -148,11 +156,14 @@ public final class ProviderReader implements RangeReader {
             if ((status == 200 || status == 206) && !encoding.equalsIgnoreCase("identity")) {
                 throw new ReadException("invalid_provider_response", 502);
             }
-            if (status == 206) {
-                return partial(response, body, credential, start, end, wanted, expectedSize, expectedRevision);
-            }
-            if (status == 200) {
-                return whole(response, body, credential, start, end, wanted, expectedSize, expectedRevision);
+            if (status == 206 || status == 200) {
+                Result r = status == 206 ? partial(response, body, credential, start, end, wanted, expectedSize, expectedRevision)
+                        : whole(response, body, credential, start, end, wanted, expectedSize, expectedRevision);
+                long tEnd = System.nanoTime();
+                perf.accept("perf provider-request provider=" + credential.provider + " status=" + status + " bytes=" + wanted
+                        + " http=" + response.version() + " headersMs=" + (tHeaders - t0) / 1_000_000 + " bodyMs="
+                        + (tEnd - tHeaders) / 1_000_000);
+                return r;
             }
             if (status == 416) {
                 String unsatisfied = response.headers().firstValue("Content-Range").orElse("");
