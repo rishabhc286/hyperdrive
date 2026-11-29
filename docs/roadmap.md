@@ -6,8 +6,8 @@ hardening → (3) CI/CD → (4) Windows installer. The first public release is r
 | Step | State |
 | --- | --- |
 | 1. Vertical slice (sign-in, Drive + Dropbox, mount, browse, ranged reads, cache) | Done, verified live (Batches 1–10.7) |
-| 2. Security hardening | **Batch 11** (this document's companion: [threat-model.md](threat-model.md), [../SECURITY.md](../SECURITY.md)) |
-| 3. CI/CD: backend, agent, desktop, native VFS on Windows runners; versioned artifacts and checksums; executed vs. needs-Windows/WinFsp/real-credential tests clearly separated | **Batch 12** ([ci.md](ci.md)) |
+| 2. Security hardening | Done: **Batch 11** (this document's companion: [threat-model.md](threat-model.md), [../SECURITY.md](../SECURITY.md)) |
+| 3. CI/CD: backend, agent, desktop, native VFS on Windows runners; versioned artifacts and checksums; executed vs. needs-Windows/WinFsp/real-credential tests clearly separated | Done: **Batch 12**, merged 2026-11-29 (PR #1, `34c47b3`…`21d5142`). CI, Security and CodeQL green on GitHub-hosted runners (PR and `main`); release workflow verified by a `v0.0.0` dry run (draft deleted). See [ci.md](ci.md) |
 | 4. Windows installer: bundled JRE, WinFsp prerequisite guidance, install/upgrade/uninstall/logs/crash recovery, tray UI in the user's context, configurable auto-start, code-signing configuration (never claim signed releases without a real certificate), Electron fuses (SEC-L4) | **Remaining: Batch 13** |
 
 Optional performance work: Batch 10.7 (Google buffer sharing, tail prefetch) is **already done**
@@ -35,3 +35,9 @@ Google Docs export, writes/sync, advanced sync icons.
    [google-drive.md](google-drive.md).
 3. **Dropbox "Revoke access and disconnect"** is a separate, explicit action; ordinary Disconnect is
    local unlinking only (checkpoint, ADR-level rule in CLAUDE.md / security.md).
+4. **CI failure policy** (2026-11-29, Batch 12): fail on High and Critical vulnerabilities (lower
+   ones warn), on any license that isn't clearly GPL-3.0-compatible, and on any secret finding.
+5. **`main` is protected** (2026-11-29) by the repository ruleset `protect-main`: pull request
+   required (0 approvals), the 10 CI/Security/CodeQL checks required (from GitHub Actions), linear
+   history, no force-push, no deletion, no bypass actors; "up to date before merging" off. Merge with
+   "Rebase and merge" or "Squash and merge". Settings: [ci.md](ci.md).

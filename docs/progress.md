@@ -1,5 +1,24 @@
 # Progress
 
+## Batch 12: CI/CD (2026-11-29)
+
+- Merged to `main` with "Rebase and merge" (PR #1): `34c47b3`, `41f62e1`, `51624a4`, `e7afdb0`,
+  `21d5142` (rebased from `e8116df`, `cbeff56`, `122dbb3`, `690aea8`, `419bc6f`; same patches, same
+  final tree). Workflows, checks and settings: [ci.md](ci.md).
+- GitHub-hosted results: CI, Security and CodeQL green on the PR and again on `main` (CI
+  `46294220012`, Security `46294220083`, CodeQL `46294219995`); release dry run `v0.0.0` (run
+  `46289256805`) 7/7 jobs, 7 files in `SHA256SUMS.txt`, 3 CycloneDX SBOMs, a SLSA provenance
+  attestation per file matching the repo, workflow, tag, run and commit (statement checked; the Sigstore
+  signature was not verified cryptographically); tag, throwaway commit and draft removed afterwards.
+- CI-only failures fixed in test code (no product change): `ReadTest.perAccountConcurrencyIsBounded`
+  assumed more than 3 common-pool threads (4-vCPU runner); `AgentTest` and the desktop agent smoke test
+  hard-coded `0.1.0-SNAPSHOT`, which would have failed every release (found before the dry-run tag).
+- Also: backend job fails on skipped tests; ShellCheck finding fixed; `dependabot.yml` and issue forms
+  schema-checked locally; branch protection applied by the owner as ruleset `protect-main`;
+  Dependabot started on `main` (4 update runs green, 5 update PRs opened, not reviewed in Batch 12).
+- Not covered by CI (manual): live providers, mounted drive, DPAPI key protection, Electron GUI, C++
+  static analysis, installer and signing (Batch 13).
+
 ## Batch 11: security hardening (2026-11-29)
 
 - Started from `fcdb644` (clean). Noted to the owner: Batch 10.7 was already implemented and pushed
