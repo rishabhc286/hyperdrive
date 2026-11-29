@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -14,6 +14,14 @@ import { agentHttpGet, agentHttpPost, checkJava, isFile, randomSecret, spawnAgen
  * been built. This exercises real process behavior on this machine, not Windows packaging.
  */
 const jar = resolve(__dirname, '../../../../agent/target/hyperdrive-agent.jar');
+
+/** The agent's project version from agent/pom.xml, not hard-coded (a release bump must not break this). */
+function agentProjectVersion(): string {
+  const pom = readFileSync(resolve(__dirname, '../../../../agent/pom.xml'), 'utf8').replace(/<parent>[\s\S]*?<\/parent>/, '');
+  const version = /<version>\s*([^<\s]+)\s*<\/version>/.exec(pom)?.[1];
+  if (!version) throw new Error('no project <version> in agent/pom.xml');
+  return version;
+}
 const dataRoot = mkdtempSync(join(tmpdir(), 'hyperdrive-agent-smoke-'));
 
 afterAll(() => rmSync(dataRoot, { recursive: true, force: true }));
@@ -41,7 +49,7 @@ describe.skipIf(!isFile(jar))('local agent smoke test (real Java process)', () =
     await manager.start();
     const ready = await manager.getStatus();
     expect(ready.state).toBe('ready');
-    expect(ready.agentVersion).toBe('0.1.0-SNAPSHOT');
+    expect(ready.agentVersion).toBe(agentProjectVersion());
     expect(ready.capabilities).toEqual({ providerReads: true, rangeReads: true, chunkCache: true, virtualDrive: true, virtualDriveContent: true });
 
     // Real credential + read endpoints of the real jar. A read at EOF needs no provider call, so this
