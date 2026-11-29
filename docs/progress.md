@@ -26,7 +26,7 @@
   sign-out, sign-in, disconnect and reconnect. E5 (> 4 GiB on a real provider) waits for a ~4 h
   upload. Found: UX-L1, the drive card kept the last read issue after recovery; fixed (shown only while current, agent test).
 - Part F: backend 230, agent 160 (with the UX-L1 test), desktop 310 + build, native 43, all 9 fixture mount checks, live
-  SHA-256 59/61 (known `hd-empty.bin`).
+  SHA-256 62/62 (after adding `hd-empty.bin` to Dropbox with its desktop app); live-drive-check no longer counts VLC's PCR late-data warning as an error; PERF-1 noted (Google WAV seek 2.3–28 s).
 
 ## Batch 10.7: shared Google buffers and tail prefetch (2026-11-29)
 

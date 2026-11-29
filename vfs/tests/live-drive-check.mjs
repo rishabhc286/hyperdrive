@@ -140,7 +140,12 @@ for (const [provider, dir] of accounts) {
   if (vlc) {
     for (const [f, start] of [['hd-test.mp4', 0], ['hd-test.mp4', 30], ['hd-test.mp4', 5], ['hd-test.wav', 25]]) {
       const r = await run(vlc, ['-I', 'dummy', '--aout=dummy', '--vout=dummy', '--play-and-exit', `--start-time=${start}`, '--run-time=3', `${base}\\${f}`, 'vlc://quit'], 90_000);
-      check(`${provider}: VLC (headless) plays ${f} from ${start} s`, r.code === 0 && !/main input error|cannot open|access error/i.test(r.stderr), `${r.ms} ms`);
+      // Batch 11: VLC's "PCR is called too late (pts_delay increased ...)" is a late-data timing warning
+      // printed with the "main input error" prefix while playback continues; it is not a read failure.
+      // Every other main input error, open/access error or a non-zero exit still fails the check.
+      const errors = r.stderr.split(/\r?\n/).filter((l) => /main input error|cannot open|access error/i.test(l)
+        && !/PCR\s+is called too late/i.test(l));
+      check(`${provider}: VLC (headless) plays ${f} from ${start} s`, r.code === 0 && errors.length === 0, `${r.ms} ms`);
     }
   }
 }

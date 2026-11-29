@@ -121,7 +121,7 @@ hand:
    hd-empty.bin` and checks it is 0 bytes (SHA-256 `e3b0c442…b855`).
 2. Upload that file to the test Dropbox, folder `HyperDrive-test-files/HD-Test/`: dropbox.com →
    that folder → **Upload** → **Files**, or drop it into the same folder of the Dropbox desktop app.
-   If the website refuses an empty file, use the desktop app.
+   The website refuses empty files ("empty files cannot be uploaded", seen 2026-11-29): use the desktop app.
 3. In HyperDrive: unmount and mount (the drive lists a folder at most 30 s old), then run
    `live-drive-check.mjs`; it should report 61/61. No credential is needed or stored for this.
 
