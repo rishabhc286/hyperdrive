@@ -307,3 +307,23 @@ pane, drag-out), and the 7-day Testing-mode reconnect.
 | Live VLC real-frame start/seek, both providers, 3 videos (numbers in performance.md) | **Passed live** (final build; Dropbox re-checked in a second round) |
 | Live paced reader, final build | **Passed live** in the re-check (0 stalls); first Dropbox round 19 stalls / 33 s, not reproduced (line slowdown) |
 | Sign-out during live reads (unplanned) | **Observed live, no logs:** drive unmounted, reads failed cleanly, agent kept running |
+
+## Batch 11 security hardening (2026-11-29)
+
+| Check | Evidence | Result |
+| --- | --- | --- |
+| Backend tests (`mvnw verify`, Testcontainers PostgreSQL) incl. new `AuditEventsTest` | mock | **230 passed** |
+| Agent tests (`mvnw test`; `verify` blocked by the running app's jar lock, agent code unchanged in Batch 11) | mock | **159 passed** |
+| Desktop typecheck, lint, vitest; `npm run build` with the dev app closed (production CSP present in `out/renderer/index.html`) | mock / build | **310 passed**, build OK |
+| Native VFS with `/GS /sdl /guard:cf /CETCOMPAT` (`build.cmd`, `dumpbin /headers /loadconfig`) | build | **43 tests passed**; CFG on (53 functions), CET compatible, ASLR/high-entropy/NX on |
+| Real mount, fixture provider, hardened VFS: fixture 24/24, agent 13/13, content 44/44, app-compat 22/22, key-protection 11/11 (real DPAPI), reliability 21/21, stream bench 19/19, paced reader 2/2 (0 stalls), VLC 4/4 | fixture | **Passed** |
+| Live SHA-256 of HD-Test through H: (`live-drive-check.mjs`) | live | **59/61** (the 2 known Dropbox `hd-empty.bin` items; upload it per live-verification.md for 61/61) |
+| E1a: sign-out during a 64 MiB Google read | live | **Passed**: read failed at once (no hang), H: removed 1.6 s later, agent alive, no orphan; audit `SIGN_OUT` + `SIGN_IN` with correlation ids |
+| E1b: Disconnect (Dropbox) during a read | live | **Passed**: read cancelled (`ECANCELED` after 546 ms), H: removed, agent alive, Dropbox cache purged (49 → 0 chunk files); audit `ACCOUNT_DISCONNECTED` (session, account, provider) + `ACCOUNT_CONNECTED` on reconnect |
+| E2: network loss (Ethernet disabled ~60 s) during a Google read, then restore | live | **Passed**: read failed after 2.3 s, drive stayed mounted, reads recovered by themselves; the whole 64 MiB file then matched its SHA-256 through the drive |
+| E3a: Task Manager kill of `hyperdrive-vfs.exe` | live | **Passed**: H: removed, capability revoked, agent alive, no orphan; card "The virtual drive program stopped unexpectedly"; Mount recovers |
+| E3b: Task Manager kill of the agent with the drive mounted | live | **Passed**: VFS exited (WinHTTP 12029), H: removed, desktop started a new agent, no orphan |
+| E3c: Task Manager (Details) kill of Electron with the drive mounted | live | **Passed**: agent and VFS exited by themselves, H: removed, no orphans. (A first attempt was a normal close without a mount: also clean.) |
+| E4: Notepad, Photos (JPG/PNG), Acrobat (PDF), Media Player (MP4/WAV), Explorer preview pane, save refused, both providers | live (user-run) | **Passed** (reported by the user) |
+| E5: > 4 GiB file on a real provider (`make-large-file.mjs` 4.5 GiB position-encoded file; `large-file-check.mjs`) | live | **Not executed yet**: Google upload in progress (~4 h at the measured upload rate); Dropbox free plan (2 GB) can't hold it |
+| UX-L1 (found during E3): the drive card keeps showing the last read issue (e.g. from the network test) after everything recovered | live observation | Documented (Low), not fixed |

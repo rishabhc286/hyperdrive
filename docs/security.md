@@ -415,3 +415,43 @@ Windows users and offline disk access, **not** against software running as the s
 - **Chunk fills after close:** up to 2 Dropbox chunk fetches an application started may finish into
   the encrypted cache after their handles closed (same admission, same per-user/account key, purge
   generation checks unchanged); cancelled on unmount, new mount, disconnect and logout.
+
+## Batch 11 review (2026-11-29)
+
+Scope: the read path end to end (VFS ↔ agent IPC, agent → provider, names and paths, cache,
+credential renewal, lifecycle), the backend and Electron, including the Batch 10.6/10.7 code.
+Evidence labels: **mock** (unit/integration tests), **fixture** (real mount, fake provider),
+**live** (real providers), **code** (reviewed, no execution).
+
+| ID | Severity | Component | Finding | Status |
+| --- | --- | --- | --- | --- |
+| SEC-01 | Medium | Backend | No persistent audit trail: Disconnect deletes the account row and logs went only to the console, so the 2026-11-28 Disconnect could not be attributed beyond the device session. | **Fixed**: `audit_events` (V5 migration), `audit/AuditLog.java`, hooks in `SessionService`, `StorageConnectionService.complete`, `ConnectedAccountController`; pruned after 180 days; test `AuditEventsTest` (mock, PostgreSQL) |
+| SEC-02 | Medium | VFS (native) | Control Flow Guard and CET shadow-stack compatibility were off (`dumpbin`: no CF function table, no CET flag). | **Fixed**: `/GS /sdl /guard:cf` + `/guard:cf /CETCOMPAT /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT` in `vfs/CMakeLists.txt`; verified with `dumpbin` (CFG on, 53 guarded functions, CET compatible); 43 native tests pass |
+| SEC-L1 | Low | VFS names | No Unicode normalization: names differing only in NFC/NFD both appear and can look identical (`vfs/src/core/naming.cpp` `SanitizeComponent`). Spoofing only; no traversal (separators and `:` are replaced). | Documented |
+| SEC-L2 | Low | Agent | Data/cache directories rely on the inherited profile ACL (user, SYSTEM, Administrators — verified) instead of an explicit ACL (`agent/.../DataDirectoryLock.java:35`). Contents are encrypted and the key is DPAPI-wrapped. | Documented |
+| SEC-L3 | Low | Backend | An exception message is logged when a Drive grant identity is rejected (`GoogleDriveConnectionCompleter.java:78`); today it is a claim-validation message, not token material, but logging library messages is fragile. | Documented |
+| SEC-L4 | Low | Desktop | Electron fuses (RunAsNode, NODE_OPTIONS, ASAR integrity, cookie encryption) are not configured; only matters for packaged builds. | Documented → Batch 13 (installer) |
+| SEC-L5 | Low | VFS (native) | Spectre mitigations (`/Qspectre`) not enabled: the Spectre-mitigated MSVC libraries are not installed on the build machine, so it was not verified. | Documented (open) |
+| SEC-L6 | Low | Agent | The loopback API has no back-off after failed authentication (`LocalApiServer.java:166`); secrets are 256-bit, so guessing is infeasible; a local flood is bounded by 16 workers / 32 queued. | Documented |
+| SEC-L7 | Low | Backend | Rate-limit buckets are keyed by path and remote address (`RateLimitFilter.java`); behind a reverse proxy all clients would share one address. Loopback-only default today. | Documented (configure before any non-loopback deployment) |
+
+Checked without findings (code review unless marked): loopback-only bind, Host/Origin checks,
+constant-time secret and capability compare, JSON body limit 16 KiB, no queries/chunked bodies,
+capability replaced per mount generation, read handles bound to a generation (`LocalApiServer.java`,
+`MountRegistry.java`, `VfsReadService.java`); VFS: redirects/cookies/auth disabled in WinHTTP,
+binary body capped at the requested length, echoed offset/length/EOF validated
+(`winhttp_transport.cpp`, `agent_client.cpp:131-152`); agent → provider: fixed endpoints, JDK TLS
+defaults, no redirects, token charset `[\x21-\x7e]{16,4096}` (no header injection), exact
+`Content-Range`/size/encoding checks, extra bytes rejected (`ProviderReader.java`,
+`CredentialRegistry.java:89`); cache: AES-256-GCM, random 96-bit nonce per write, AAD binds
+user/account/provider/file/revision/size/index, tag failure removes the chunk
+(`CacheCrypto.java`), key-protection check 11/11 (fixture, real DPAPI); logs: ids and codes only,
+agent output redacted (`output-buffer.ts`); backend: deny-by-default chains, grant-only VFS routes,
+no CORS, errors without internals (`application.yaml` `server.error`), parameterized SQL, loopback
+bind for backend/PostgreSQL/Redis (verified with netstat); Electron: `sandbox`,
+`contextIsolation`, no `nodeIntegration`/webview, navigation/redirect allowlist, new windows
+denied, permissions denied, strict production CSP, IPC accepted only from the trusted main frame,
+`openExternal` allowlists, single instance, no protocol handler (`desktop/src/main/index.ts`).
+Lifecycle (logout/disconnect/unmount/agent or VFS or desktop crash, orphans, handle invalidation):
+covered by fixture checks (reliability 21/21, content 44/44) and one unplanned live sign-out
+during reads; the remaining live runs are in verification.md (Batch 11 live checks).

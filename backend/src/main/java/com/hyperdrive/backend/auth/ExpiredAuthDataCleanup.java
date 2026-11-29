@@ -16,6 +16,8 @@ public class ExpiredAuthDataCleanup {
 
     /** Keep finished sessions a while for diagnostics of replay/revocation before deleting. */
     private static final Duration RETAIN_ENDED_SESSIONS = Duration.ofDays(7);
+    /** Batch 11 (SEC-01): audit events are kept for 180 days. */
+    static final Duration RETAIN_AUDIT_EVENTS = Duration.ofDays(180);
 
     private final JdbcClient jdbc;
     private final Clock clock;
@@ -39,5 +41,7 @@ public class ExpiredAuthDataCleanup {
                 WHERE (revoked_at IS NOT NULL AND revoked_at <= :cutoff) OR expires_at <= :cutoff
                 """)
                 .param("cutoff", now.minus(RETAIN_ENDED_SESSIONS)).update();
+        jdbc.sql("DELETE FROM audit_events WHERE occurred_at <= :cutoff")
+                .param("cutoff", now.minus(RETAIN_AUDIT_EVENTS)).update();
     }
 }

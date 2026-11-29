@@ -39,12 +39,15 @@ public class SessionService {
     private final TransactionTemplate tx;
     private final Clock clock;
     private final AuthProperties properties;
+    private final com.hyperdrive.backend.audit.AuditLog audit;
 
-    public SessionService(JdbcClient jdbc, TransactionTemplate tx, Clock clock, AuthProperties properties) {
+    public SessionService(JdbcClient jdbc, TransactionTemplate tx, Clock clock, AuthProperties properties,
+            com.hyperdrive.backend.audit.AuditLog audit) {
         this.jdbc = jdbc;
         this.tx = tx;
         this.clock = clock;
         this.properties = properties;
+        this.audit = audit;
     }
 
     public TokenResponse createSession(UUID userId, String deviceName) {
@@ -66,6 +69,7 @@ public class SessionService {
                     .param("now", utc(now))
                     .param("expiresAt", utc(expiresAt))
                     .update();
+            audit.record(com.hyperdrive.backend.audit.AuditLog.Event.SIGN_IN, userId, sessionId, null, null, "created");
             return issueAccessToken(sessionId, now, refreshToken, expiresAt);
         });
     }
@@ -106,7 +110,9 @@ public class SessionService {
             Optional<UUID> replayedSession = jdbc.sql("SELECT session_id FROM superseded_refresh_tokens WHERE token_hash = :h")
                     .param("h", presentedHash).query(UUID.class).optional();
             if (replayedSession.isPresent()) {
-                revoke(replayedSession.get(), "refresh_reuse", now);
+                UUID replayUser = revoke(replayedSession.get(), "refresh_reuse", now);
+                audit.record(com.hyperdrive.backend.audit.AuditLog.Event.SESSION_REVOKED_REPLAY, replayUser,
+                        replayedSession.get(), null, null, "revoked");
                 log.warn("Refresh token reuse detected; session {} revoked", replayedSession.get());
                 return new RefreshResult(RefreshOutcome.REPLAY_DETECTED, null);
             }
@@ -115,7 +121,11 @@ public class SessionService {
     }
 
     public void logout(UUID sessionId) {
-        tx.executeWithoutResult(status -> revoke(sessionId, "logout", clock.instant()));
+        tx.executeWithoutResult(status -> {
+            UUID userId = revoke(sessionId, "logout", clock.instant());
+            audit.record(com.hyperdrive.backend.audit.AuditLog.Event.SIGN_OUT, userId, sessionId, null, null,
+                    userId == null ? "already_ended" : "revoked");
+        });
     }
 
     /** Resolves a bearer access token to its live session, or empty if invalid/expired/revoked. */
@@ -140,15 +150,19 @@ public class SessionService {
                 .optional();
     }
 
-    private void revoke(UUID sessionId, String reason, Instant now) {
-        jdbc.sql("""
+    /** Revokes the session; returns its user when it was live (null if already ended). */
+    private UUID revoke(UUID sessionId, String reason, Instant now) {
+        UUID userId = jdbc.sql("""
                 UPDATE device_sessions
                 SET revoked_at = :now, revoked_reason = :reason, current_refresh_token_hash = NULL
                 WHERE id = :id AND revoked_at IS NULL
+                RETURNING user_id
                 """)
-                .param("now", utc(now)).param("reason", reason).param("id", sessionId).update();
+                .param("now", utc(now)).param("reason", reason).param("id", sessionId)
+                .query(UUID.class).optional().orElse(null);
         jdbc.sql("DELETE FROM access_tokens WHERE session_id = :id").param("id", sessionId).update();
         jdbc.sql("DELETE FROM metadata_grants WHERE session_id = :id").param("id", sessionId).update();
+        return userId;
     }
 
     private TokenResponse issueAccessToken(UUID sessionId, Instant now, String refreshToken, Instant refreshExpiresAt) {

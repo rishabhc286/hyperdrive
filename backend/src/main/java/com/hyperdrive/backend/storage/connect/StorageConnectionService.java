@@ -62,8 +62,11 @@ public class StorageConnectionService {
     private final Clock clock;
     private final StorageProperties properties;
     private final CredentialCipher cipher;
+    private final com.hyperdrive.backend.audit.AuditLog audit;
 
-    public StorageConnectionService(JdbcClient jdbc, Clock clock, StorageProperties properties, CredentialCipher cipher) {
+    public StorageConnectionService(JdbcClient jdbc, Clock clock, StorageProperties properties, CredentialCipher cipher,
+            com.hyperdrive.backend.audit.AuditLog audit) {
+        this.audit = audit;
         this.jdbc = jdbc;
         this.clock = clock;
         this.properties = properties;
@@ -191,9 +194,16 @@ public class StorageConnectionService {
                 SET status = 'COMPLETED', connected_account_id = :accountId, reconnected = :reconnected,
                     completed_at = :now, encrypted_code_verifier = NULL
                 WHERE id = :id AND status = 'COMPLETING'
+                RETURNING user_id, device_session_id, provider
                 """)
                 .param("accountId", accountId).param("reconnected", reconnected).param("now", utc(clock.instant()))
-                .param("id", id).update();
+                .param("id", id)
+                .query((rs, n) -> new Object[] {rs.getObject("user_id", UUID.class), rs.getObject("device_session_id", UUID.class),
+                        rs.getString("provider")})
+                .optional()
+                .ifPresent(row -> audit.record(reconnected ? com.hyperdrive.backend.audit.AuditLog.Event.ACCOUNT_RECONNECTED
+                        : com.hyperdrive.backend.audit.AuditLog.Event.ACCOUNT_CONNECTED, (UUID) row[0], (UUID) row[1],
+                        accountId, (String) row[2], "connected"));
     }
 
     public void fail(UUID id, String errorCode) {

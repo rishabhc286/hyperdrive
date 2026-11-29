@@ -111,6 +111,20 @@ $f=[IO.File]::ReadAllBytes("hd-small.bin"); $s=[Security.Cryptography.SHA256]::C
 Compare with the SHA-256 shown by **Verify file read**. Record only sizes, offsets, digests,
 status codes and cache outcomes: never tokens or file contents.
 
+### Missing `hd-empty.bin` in the test Dropbox (Batch 11)
+
+`live-drive-check.mjs` reports 2 FAILs ("lists the uploaded files (12)", "hd-empty.bin present")
+while the Dropbox copy lacks the zero-byte file. HyperDrive never writes to a provider, so add it by
+hand:
+
+1. `node vfs\tests\make-hd-empty.mjs` (re)creates `%USERPROFILE%\HyperDrive-test-files\HD-Test\
+   hd-empty.bin` and checks it is 0 bytes (SHA-256 `e3b0c442…b855`).
+2. Upload that file to the test Dropbox, folder `HyperDrive-test-files/HD-Test/`: dropbox.com →
+   that folder → **Upload** → **Files**, or drop it into the same folder of the Dropbox desktop app.
+   If the website refuses an empty file, use the desktop app.
+3. In HyperDrive: unmount and mount (the drive lists a folder at most 30 s old), then run
+   `live-drive-check.mjs`; it should report 61/61. No credential is needed or stored for this.
+
 ## 3. Checklist and current status
 
 | # | Check | How | Status |

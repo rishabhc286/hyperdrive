@@ -1,5 +1,33 @@
 # Progress
 
+## Batch 11: security hardening (2026-11-29)
+
+- Started from `fcdb644` (clean). Noted to the owner: Batch 10.7 was already implemented and pushed
+  (`364249b`) under the owner's approval, although the Batch 11 prompt listed it as a later option;
+  recorded in [roadmap.md](roadmap.md), not reverted.
+- Part A: `hd-empty.bin` guidance + `vfs/tests/make-hd-empty.mjs` (upload is manual: HyperDrive never
+  writes to providers); 2026-11-28 Disconnect investigated: the only device session alive then was
+  `8ff5e86e…` (created 11-28 12:29 UTC, ended by logout 11-29 08:30 UTC); both accounts were connected
+  again 11-29 05:22 UTC; **no audit table existed** and Disconnect deletes the account row, so the
+  timestamp and request can't be recovered → SEC-01.
+- Part B: review of the read path, backend and Electron with file references
+  ([security.md](security.md) "Batch 11 review"). Fixed: SEC-01 audit trail (`audit_events`, V5),
+  SEC-02 native hardening (CFG, CET, /sdl). Low items SEC-L1…L7 documented.
+- Part C: npm audit (npm 11.17.0): 0 vulnerabilities; OSV.dev querybatch (`tools/osv-check.mjs`,
+  control-tested): 0 advisories in 84 Maven runtime dependencies; declared-license check
+  (`tools/license-check.mjs`): 81/81 Maven runtime dependencies GPL-3.0-compatible, bundled npm code
+  MIT; secret scan (`tools/secret-scan.mjs`, control-tested): 0 findings in 343 files and 16 commits.
+- Part D: [SECURITY.md](../SECURITY.md) (reporting address is a placeholder for the owner) and
+  [threat-model.md](threat-model.md). Decisions recorded: Google revoke manual-only (separate Drive
+  project before release), 10.7 conditions ([roadmap.md](roadmap.md), [google-drive.md](google-drive.md)).
+- Part E (live, with the owner): sign-out and Disconnect during reads, network loss and restore,
+  Task Manager kills of the VFS, the agent and Electron, and five real apps + the preview pane all
+  passed (details in [verification.md](verification.md)); the new audit trail recorded the live
+  sign-out, sign-in, disconnect and reconnect. E5 (> 4 GiB on a real provider) waits for a ~4 h
+  upload. Found: UX-L1, the drive card keeps the last read issue after recovery (documented).
+- Part F: backend 230, agent 159, desktop 310 + build, native 43, all 9 fixture mount checks, live
+  SHA-256 59/61 (known `hd-empty.bin`).
+
 ## Batch 10.7: shared Google buffers and tail prefetch (2026-11-29)
 
 - Approved by the user with conditions (ADR 0008). Measured before/after each change (fake provider,

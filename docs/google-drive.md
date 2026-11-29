@@ -338,8 +338,16 @@ What that would mean in HyperDrive:
   **Needs reconnect**.
 - **Not limited to one device:** the grant lives at Google, so every device is affected.
 
-A "revoke" button here would have broader effects than its name suggests, so it is **deferred**
-until the owner approves a design (options in [progress.md](progress.md), checkpoint entry).
+A "revoke" button here would have broader effects than its name suggests.
+
+**Decision (owner, 2026-11-29, Batch 11): Google revocation stays manual-only.** Reason: revocation
+removes all scopes the Google account granted to the Cloud project, so while sign-in and Drive share
+one project it would also remove the sign-in consent (and break every other Drive connection of that
+Google account on this server). **Pre-release fix:** a separate Google Cloud project used only for
+Drive connections; then a per-connection revoke can be offered with the rule "revoke only if no other
+connection on this server uses that Google account". Until then the app shows the manual steps below
+when a Google account is disconnected (`CloudAccounts.tsx` `manualRevokeHint`, tested in
+`CloudAccounts.test.tsx`).
 
 ### Removing access at Google yourself
 

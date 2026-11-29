@@ -35,9 +35,11 @@ public class ConnectedAccountController {
     private final ConnectedAccountService accounts;
     private final StorageFilesService files;
     private final ProviderRevocationService revocation;
+    private final com.hyperdrive.backend.audit.AuditLog audit;
 
     public ConnectedAccountController(ConnectedAccountService accounts, StorageFilesService files,
-            ProviderRevocationService revocation) {
+            ProviderRevocationService revocation, com.hyperdrive.backend.audit.AuditLog audit) {
+        this.audit = audit;
         this.accounts = accounts;
         this.files = files;
         this.revocation = revocation;
@@ -63,9 +65,12 @@ public class ConnectedAccountController {
     @DeleteMapping("/{accountId}")
     public ResponseEntity<Void> disconnect(@AuthenticationPrincipal SessionPrincipal principal,
             @PathVariable UUID accountId) {
+        String provider = accounts.findOwned(principal.userId(), accountId).map(a -> a.provider().name()).orElse(null);
         if (!accounts.disconnect(principal.userId(), accountId)) {
             throw notFound();
         }
+        audit.record(com.hyperdrive.backend.audit.AuditLog.Event.ACCOUNT_DISCONNECTED, principal.userId(),
+                principal.sessionId(), accountId, provider, "removed");
         return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
     }
 
@@ -85,6 +90,9 @@ public class ConnectedAccountController {
             throw new ApiException(HttpStatus.CONFLICT, "revocation_unsupported",
                     "Automatic revocation isn't offered for this provider; disconnect and remove access in the provider's account settings.");
         }
+        audit.record(com.hyperdrive.backend.audit.AuditLog.Event.ACCOUNT_REVOKE_AND_DISCONNECT, principal.userId(),
+                principal.sessionId(), accountId, "DROPBOX",
+                "revocation_" + result.outcome().name().toLowerCase(java.util.Locale.ROOT));
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
                 .body(new RevocationResponse(result.outcome().name().toLowerCase(java.util.Locale.ROOT), result.reason(),
                         result.disconnected()));

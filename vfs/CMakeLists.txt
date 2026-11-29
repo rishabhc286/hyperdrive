@@ -31,6 +31,12 @@ FetchContent_MakeAvailable(nlohmann_json)
 set(HD_WARNINGS /W4 /WX /permissive- /utf-8 /EHsc /Zc:__cplusplus /wd4324)
 set(HD_DEFINES UNICODE _UNICODE NOMINMAX _WIN32_WINNT=0x0A00)
 
+# Batch 11 hardening (MSVC): stack cookies and SDL checks (/GS /sdl), Control Flow Guard
+# (/guard:cf, compile + link), CET shadow-stack compatibility, and the ASLR/DEP linker defaults made
+# explicit. Applied to every native target, including the tests and the static core library.
+add_compile_options(/GS /sdl /guard:cf)
+add_link_options(/guard:cf /CETCOMPAT /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT)
+
 add_library(hdvfs_core STATIC
   src/core/text.cpp
   src/core/naming.cpp
