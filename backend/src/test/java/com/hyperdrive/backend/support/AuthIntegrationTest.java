@@ -35,13 +35,20 @@ public abstract class AuthIntegrationTest {
     /** Test-only key: 32 bytes of 0x01, base64. */
     public static final String TEST_CREDENTIAL_KEY = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=";
 
-    private static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18-alpine");
+    /**
+     * Batch 12: CI provides PostgreSQL as a workflow service container and sets
+     * {@code HYPERDRIVE_TEST_DB_URL} (+ {@code _USER}, optional {@code _PASSWORD}); locally the tests start
+     * their own Testcontainers PostgreSQL as before. Either way one fresh database serves the whole run.
+     */
+    private static final String EXTERNAL_DB_URL = System.getenv("HYPERDRIVE_TEST_DB_URL");
+    private static final PostgreSQLContainer POSTGRES =
+            EXTERNAL_DB_URL == null || EXTERNAL_DB_URL.isBlank() ? new PostgreSQLContainer("postgres:18-alpine") : null;
     protected static FakeOidcProvider google;
     protected static FakeDropbox dropbox;
 
     @DynamicPropertySource
     static void properties(DynamicPropertyRegistry registry) {
-        if (!POSTGRES.isRunning()) {
+        if (POSTGRES != null && !POSTGRES.isRunning()) {
             POSTGRES.start();
         }
         if (google == null) {
@@ -50,9 +57,16 @@ public abstract class AuthIntegrationTest {
         if (dropbox == null) {
             dropbox = new FakeDropbox();
         }
-        registry.add("spring.datasource.url", POSTGRES::getJdbcUrl);
-        registry.add("spring.datasource.username", POSTGRES::getUsername);
-        registry.add("spring.datasource.password", POSTGRES::getPassword);
+        if (POSTGRES != null) {
+            registry.add("spring.datasource.url", POSTGRES::getJdbcUrl);
+            registry.add("spring.datasource.username", POSTGRES::getUsername);
+            registry.add("spring.datasource.password", POSTGRES::getPassword);
+        } else {
+            registry.add("spring.datasource.url", () -> EXTERNAL_DB_URL);
+            registry.add("spring.datasource.username", () -> System.getenv("HYPERDRIVE_TEST_DB_USER"));
+            String password = System.getenv("HYPERDRIVE_TEST_DB_PASSWORD");
+            registry.add("spring.datasource.password", () -> password == null ? "" : password);
+        }
         registry.add("GOOGLE_CLIENT_ID", () -> CLIENT_ID);
         registry.add("GOOGLE_CLIENT_SECRET", () -> "test-client-secret");
         registry.add("HYPERDRIVE_PUBLIC_BASE_URL", () -> PUBLIC_BASE_URL);
