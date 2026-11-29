@@ -12,7 +12,7 @@ signing secret's *presence*.
 
 | Workflow | Trigger | What it runs | Runner |
 | --- | --- | --- | --- |
-| `ci.yml` — CI | pull requests, pushes to `main`, manual | backend `mvnw verify` with a PostgreSQL 18 **service container** (`HYPERDRIVE_TEST_DB_URL`); agent `mvnw verify`; desktop `npm ci`, lint, typecheck, vitest, build; VFS: installs the WinFsp 2.1 SDK (MSI pinned by SHA-256), `vfs\build.cmd` (MSVC build with the Batch 11 hardening flags + native unit tests) | Ubuntu 24.04 (backend), Windows Server 2022 (agent, desktop, VFS) |
+| `ci.yml` — CI | pull requests, pushes to `main`, manual | backend `mvnw verify` with a PostgreSQL 18 **service container** (`HYPERDRIVE_TEST_DB_URL`), then fails if any test was skipped (the integration tests skip themselves without Docker); agent `mvnw verify`; desktop `npm ci`, lint, typecheck, vitest, build; VFS: installs the WinFsp 2.1 SDK (MSI pinned by SHA-256), `vfs\build.cmd` (MSVC build with the Batch 11 hardening flags + native unit tests) | Ubuntu 24.04 (backend), Windows Server 2022 (agent, desktop, VFS) |
 | `security.yml` — Security | PRs, pushes to `main`, weekly, manual | `npm audit --audit-level=high`; `tools/osv-check.mjs --fail-on=HIGH` on the runtime Maven dependencies; `tools/license-check.mjs --strict`; `tools/secret-scan.mjs` over the tree and full history | Ubuntu |
 | `codeql.yml` — CodeQL | PRs, pushes to `main`, weekly, manual | CodeQL `security-extended` for `java-kotlin`, `javascript-typescript` and `actions` (results under Security → Code scanning; needs `security-events: write`) | Ubuntu |
 | `release.yml` — Release | tags `v*` | version gate (tag = backend/agent/desktop versions, no `-SNAPSHOT`); signing gate (placeholder); full builds + tests; artifacts `hyperdrive-backend-*.jar`, `hyperdrive-agent.jar`, `hyperdrive-desktop-build.zip`, `hyperdrive-vfs.exe`; CycloneDX SBOMs (Maven plugin 2.9.3, `@cyclonedx/cyclonedx-npm` 7.0.1); `SHA256SUMS.txt`; build-provenance attestation (`actions/attest-build-provenance`, Sigstore; free for public repositories); **draft** release via `gh release create --draft`. Final job needs `contents: write`, `id-token: write`, `attestations: write` | Ubuntu + Windows |
@@ -51,4 +51,8 @@ The desktop unit tests include an agent smoke test that is **skipped** when
 
 ## Run the same steps locally
 
-See [CONTRIBUTING.md](../CONTRIBUTING.md). Workflow syntax: `actionlint` (Batch 12 used v1.7.12).
+See [CONTRIBUTING.md](../CONTRIBUTING.md). Workflow syntax: `actionlint` (Batch 12 used v1.7.12)
+with ShellCheck (v0.11.0) for the `bash` steps: `actionlint -shellcheck <path to shellcheck>`. The
+`pwsh`/`cmd` steps are not linted by either tool. `dependabot.yml` and the issue forms were checked
+against the SchemaStore schemas (`dependabot-2.0`, `github-issue-forms`, `github-issue-config`) with
+`yaml` + `ajv`; a broken copy was rejected (control). GitHub's own parser is the final word.

@@ -53,6 +53,15 @@ jobs:
           HYPERDRIVE_TEST_DB_URL: jdbc:postgresql://localhost:5432/hyperdrive_test
           HYPERDRIVE_TEST_DB_USER: hyperdrive_test
         run: ./mvnw -B -ntp verify
+      # The integration tests are @Testcontainers(disabledWithoutDocker = true): without Docker they would
+      # be SKIPPED and the job would still pass. Locally every run is 0 skipped, so any skip fails CI.
+      - name: No skipped tests
+        run: |
+          cat target/surefire-reports/TEST-*.xml | grep -o '<testsuite [^>]*' \
+            | grep -oE '(tests|skipped)="[0-9]+"' \
+            | awk -F'"' '{ s[$1] += $2 } END {
+                printf "tests=%d skipped=%d\n", s["tests="], s["skipped="]
+                if (s["tests="] == 0 || s["skipped="] > 0) exit 1 }'
 
   agent:
     name: Local agent (Java 21, Windows)
