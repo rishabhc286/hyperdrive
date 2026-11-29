@@ -7,7 +7,8 @@
 //          the "license" field of each installed package.json.
 // Declared licenses only: this is not a legal review of every file in every package.
 //
-//   node tools/license-check.mjs <desktopDir> <dependency-list.txt>...
+//   node tools/license-check.mjs [--strict] <desktopDir|""> <dependency-list.txt>...
+// --strict (CI, Batch 12): exit 1 when any dependency is REVIEW or UNKNOWN.
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -35,7 +36,9 @@ function pomLicenses(group, artifact, version, depth = 0) {
 }
 
 const rows = [];
-const [desktopDir, ...depFiles] = process.argv.slice(2);
+const cli = process.argv.slice(2);
+const strict = cli.includes('--strict');
+const [desktopDir, ...depFiles] = cli.filter((a) => a !== '--strict');
 const seen = new Set();
 for (const file of depFiles) {
   for (const line of readFileSync(file, 'utf8').split(/\r?\n/)) {
@@ -58,3 +61,4 @@ if (desktopDir) {
 for (const r of rows.filter((x) => x.status !== 'OK')) console.log(`${r.status} ${r.eco} ${r.name}: ${r.license || '(none declared)'}`);
 const count = (s) => rows.filter((r) => r.status === s).length;
 console.log(`licenses: ${rows.length} runtime dependencies; OK ${count('OK')}, REVIEW ${count('REVIEW')}, UNKNOWN ${count('UNKNOWN')}`);
+process.exit(strict && count('OK') !== rows.length ? 1 : 0);

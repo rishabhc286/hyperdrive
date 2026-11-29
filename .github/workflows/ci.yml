@@ -1,0 +1,123 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Continuous integration: build and unit/integration tests of every component.
+# NOT covered here (manual, see docs/ci.md): mounted-drive checks (need the WinFsp driver loaded and
+# a real mount), live Google Drive / Dropbox checks (need real accounts), the Electron GUI, installer.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend (Java 21, PostgreSQL service)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_DB: hyperdrive_test
+          POSTGRES_USER: hyperdrive_test
+          # Throwaway database inside the job; no password at all (nothing to leak).
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U hyperdrive_test -d hyperdrive_test"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+      - name: Build and test (mvnw verify)
+        env:
+          HYPERDRIVE_TEST_DB_URL: jdbc:postgresql://localhost:5432/hyperdrive_test
+          HYPERDRIVE_TEST_DB_USER: hyperdrive_test
+        run: ./mvnw -B -ntp verify
+
+  agent:
+    name: Local agent (Java 21, Windows)
+    runs-on: windows-2022
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: agent
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: agent/pom.xml
+      - name: Build and test (mvnw verify)
+        run: ./mvnw.cmd -B -ntp verify
+
+  desktop:
+    name: Desktop (lint, typecheck, unit tests, build)
+    runs-on: windows-2022
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      # Unit tests only; the Electron GUI is never launched in CI.
+      - run: npx vitest run
+      - run: npm run build
+
+  vfs:
+    name: Virtual drive (C++20, MSVC, WinFsp SDK; unit tests only)
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the WinFsp 2.1 SDK (pinned by SHA-256)
+        shell: pwsh
+        run: |
+          $url = 'https://github.com/winfsp/winfsp/releases/download/v2.1/winfsp-2.1.25156.msi'
+          $want = '073a70e00f77423e34bed98b86e600def93393ba5822204fac57a29324db9f7a'
+          Invoke-WebRequest -Uri $url -OutFile winfsp.msi
+          $got = (Get-FileHash winfsp.msi -Algorithm SHA256).Hash.ToLower()
+          if ($got -ne $want) { throw "WinFsp MSI checksum mismatch: $got" }
+          $p = Start-Process msiexec.exe -ArgumentList '/i', 'winfsp.msi', '/qn', 'ADDLOCAL=ALL' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "WinFsp install failed: $($p.ExitCode)" }
+          if (-not (Test-Path -LiteralPath "${env:ProgramFiles(x86)}\WinFsp\lib\winfsp-x64.lib")) { throw 'WinFsp SDK missing' }
+      # build.cmd: vswhere + vcvars64, CMake/Ninja, /W4 /WX + /GS /sdl /guard:cf /CETCOMPAT, then ctest.
+      # The native unit tests (hdvfs_tests) need no WinFsp driver and no mount.
+      - name: Build and run native unit tests
+        shell: cmd
+        run: vfs\build.cmd

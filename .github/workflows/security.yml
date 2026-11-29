@@ -1,0 +1,81 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Security checks (Batch 11 tools): dependency vulnerabilities, licenses, secrets.
+# Policy (default agreed in Batch 12): FAIL on High/Critical vulnerabilities, warn on lower ones;
+# fail on any license that isn't clearly GPL-3.0-compatible; fail on any secret finding.
+name: Security
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '23 4 * * 1' # weekly: new advisories appear without code changes
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  npm-audit:
+    name: npm audit (desktop)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - name: Vulnerabilities (fail on high/critical)
+        run: npm audit --audit-level=high
+
+  maven-deps:
+    name: Maven dependencies (OSV.dev) and licenses
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: |
+            backend/pom.xml
+            agent/pom.xml
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - name: List runtime dependencies
+        run: |
+          (cd backend && ./mvnw -B -ntp -q dependency:list -DincludeScope=runtime -DoutputFile="$RUNNER_TEMP/deps-backend.txt")
+          (cd agent && ./mvnw -B -ntp -q dependency:list -DincludeScope=runtime -DoutputFile="$RUNNER_TEMP/deps-agent.txt")
+      - name: Vulnerabilities via OSV.dev (fail on HIGH/CRITICAL)
+        run: node tools/osv-check.mjs --fail-on=HIGH "$RUNNER_TEMP/deps-backend.txt" "$RUNNER_TEMP/deps-agent.txt"
+      - name: Declared licenses are GPL-3.0-compatible (strict)
+        run: node tools/license-check.mjs --strict desktop "$RUNNER_TEMP/deps-backend.txt" "$RUNNER_TEMP/deps-agent.txt"
+
+  secrets:
+    name: Secret scan (tree and full history)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - name: Scan (prints locations and pattern names only, never values)
+        run: node tools/secret-scan.mjs .

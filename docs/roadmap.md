@@ -7,8 +7,13 @@ hardening → (3) CI/CD → (4) Windows installer. The first public release is r
 | --- | --- |
 | 1. Vertical slice (sign-in, Drive + Dropbox, mount, browse, ranged reads, cache) | Done, verified live (Batches 1–10.7) |
 | 2. Security hardening | **Batch 11** (this document's companion: [threat-model.md](threat-model.md), [../SECURITY.md](../SECURITY.md)) |
-| 3. CI/CD: backend, agent, desktop, native VFS on Windows runners; versioned artifacts and checksums; executed vs. needs-Windows/WinFsp/real-credential tests clearly separated | Next |
-| 4. Windows installer: bundled JRE, WinFsp prerequisite guidance, install/upgrade/uninstall/logs/crash recovery, tray UI in the user's context, configurable auto-start, code-signing configuration (never claim signed releases without a real certificate), Electron fuses | After CI/CD |
+| 3. CI/CD: backend, agent, desktop, native VFS on Windows runners; versioned artifacts and checksums; executed vs. needs-Windows/WinFsp/real-credential tests clearly separated | **Batch 12** ([ci.md](ci.md)) |
+| 4. Windows installer: bundled JRE, WinFsp prerequisite guidance, install/upgrade/uninstall/logs/crash recovery, tray UI in the user's context, configurable auto-start, code-signing configuration (never claim signed releases without a real certificate), Electron fuses (SEC-L4) | **Remaining: Batch 13** |
+
+Optional performance work: Batch 10.7 (Google buffer sharing, tail prefetch) is **already done**
+(`364249b`, [ADR 0008](adr/0008-shared-google-buffers-and-tail-prefetch.md)); the Batch 12 prompt
+listed it as remaining, which no longer matches the repository. Further optional performance ideas
+(PERF-1 Google WAV seek variance, "keep on this device") are not scheduled.
 
 Deferred (not planned for the first release): offline availability ("keep on this device"),
 Google Docs export, writes/sync, advanced sync icons.
