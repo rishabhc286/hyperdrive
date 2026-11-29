@@ -27,6 +27,15 @@ updates:
     groups:
       desktop-minor-patch:
         update-types: [minor, patch]
+    ignore:
+      # TypeScript majors wait until typescript-eslint supports them (8.7x: typescript >=4.8.4 <6.1.0);
+      # bump both together by hand.
+      - dependency-name: typescript
+        update-types: ['version-update:semver-major']
+      # @types/node follows the Node.js inside Electron (Electron 45 = Node 24), not the latest Node.
+      # Raise its major together with Electron.
+      - dependency-name: '@types/node'
+        update-types: ['version-update:semver-major']
   - package-ecosystem: github-actions
     directory: /
     schedule:
