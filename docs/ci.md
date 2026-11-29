@@ -35,6 +35,24 @@ signing secret's *presence*.
   signing step exists, so a release can't silently ship unsigned once signing is required.
 - Verify provenance: `gh attestation verify <file> --repo rishabhc286/hyperdrive`.
 
+## Recommended branch protection for `main` (not applied; the owner decides)
+
+Apply only after the checks below have run at least once (GitHub lists a check only once it has
+reported). GitHub → **Settings → Branches → Add branch protection rule**, pattern `main`:
+
+| Setting | Value |
+| --- | --- |
+| Require a pull request before merging | on; required approvals **0** while there is one maintainer (1 with more); dismiss stale approvals on new commits: on |
+| Require status checks to pass before merging | on; require branches to be up to date: on |
+| Required checks | `Backend (Java 21, PostgreSQL service)`, `Local agent (Java 21, Windows)`, `Desktop (lint, typecheck, unit tests, build)`, `Virtual drive (C++20, MSVC, WinFsp SDK; unit tests only)`, `npm audit (desktop)`, `Maven dependencies (OSV.dev) and licenses`, `Secret scan (tree and full history)`, `CodeQL (java-kotlin)`, `CodeQL (javascript-typescript)`, `CodeQL (actions)` |
+| Require linear history | on |
+| Allow force pushes | **off** |
+| Allow deletions | **off** |
+| Do not allow bypassing the above settings | optional (on also blocks the owner) |
+
+Also under **Settings → Code security**: Dependabot alerts and security updates, secret scanning
+with push protection, and code scanning (CodeQL results) on.
+
 ## What CI does NOT cover (manual)
 
 | Not in CI | Why | How to run it |

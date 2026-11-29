@@ -1,5 +1,9 @@
 # HyperDrive
 
+[![CI](https://github.com/rishabhc286/hyperdrive/actions/workflows/ci.yml/badge.svg)](https://github.com/rishabhc286/hyperdrive/actions/workflows/ci.yml)
+[![Security](https://github.com/rishabhc286/hyperdrive/actions/workflows/security.yml/badge.svg)](https://github.com/rishabhc286/hyperdrive/actions/workflows/security.yml)
+[![CodeQL](https://github.com/rishabhc286/hyperdrive/actions/workflows/codeql.yml/badge.svg)](https://github.com/rishabhc286/hyperdrive/actions/workflows/codeql.yml)
+
 HyperDrive is a Windows desktop application, in early development, that will bring
 **Google Drive** and **Dropbox** together behind one read-only virtual drive in File Explorer.
 Files will stream on demand in 4 MiB chunks and be cached on the local disk, so they don't need
