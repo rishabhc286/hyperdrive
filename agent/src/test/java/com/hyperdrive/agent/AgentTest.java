@@ -9,9 +9,12 @@ import java.net.InetAddress;
 import java.net.Socket;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.databind.JsonNode;
@@ -23,6 +26,17 @@ class AgentTest {
     Path temp;
 
     private static final Duration BOOT = Duration.ofSeconds(5);
+
+    /**
+     * The project version from agent/pom.xml (Surefire runs in agent/). Not hard-coded, so a release
+     * version bump doesn't break the build (found by the Batch 12 release dry run).
+     */
+    private static String projectVersion() throws IOException {
+        String pom = Files.readString(Path.of("pom.xml")).replaceFirst("(?s)<parent>.*?</parent>", "");
+        Matcher m = Pattern.compile("<version>\\s*([^<\\s]+)\\s*</version>").matcher(pom);
+        assertThat(m.find()).as("project <version> in pom.xml").isTrue();
+        return m.group(1);
+    }
 
     private AgentHarness started() throws Exception {
         AgentHarness h = new AgentHarness(BOOT);
@@ -38,7 +52,7 @@ class AgentTest {
             assertThat(ready.get("protocolVersion").asInt()).isEqualTo(1);
             assertThat(ready.get("port").asInt()).isBetween(1024, 65535).isEqualTo(h.agent.port());
             assertThat(ready.get("instanceId").asString()).matches("[0-9a-f-]{36}");
-            assertThat(ready.get("agentVersion").asString()).isEqualTo("0.1.0-SNAPSHOT");
+            assertThat(ready.get("agentVersion").asString()).isEqualTo(projectVersion());
             assertThat(ready.propertyNames()).containsExactlyInAnyOrder("type", "protocolVersion", "port", "instanceId",
                     "agentVersion");
             assertThat(h.allOutput()).doesNotContain(h.secret);
