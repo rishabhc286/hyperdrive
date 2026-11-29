@@ -23,8 +23,8 @@
 - Part E (live, with the owner): sign-out and Disconnect during reads, network loss and restore,
   Task Manager kills of the VFS, the agent and Electron, and five real apps + the preview pane all
   passed (details in [verification.md](verification.md)); the new audit trail recorded the live
-  sign-out, sign-in, disconnect and reconnect. E5 (> 4 GiB on a real provider) waits for a ~4 h
-  upload. Found: UX-L1, the drive card kept the last read issue after recovery; fixed (shown only while current, agent test).
+  sign-out, sign-in, disconnect and reconnect. E5 (> 4 GiB on a real provider) was skipped by the owner
+  (not executed live; fixture coverage only). Found: UX-L1, the drive card kept the last read issue after recovery; fixed (shown only while current, agent test).
 - Part F: backend 230, agent 160 (with the UX-L1 test), desktop 310 + build, native 43, all 9 fixture mount checks, live
   SHA-256 62/62 (after adding `hd-empty.bin` to Dropbox with its desktop app); live-drive-check no longer counts VLC's PCR late-data warning as an error; PERF-1 noted (Google WAV seek 2.3–28 s).
 

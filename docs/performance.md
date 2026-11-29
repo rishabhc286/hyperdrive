@@ -337,3 +337,35 @@ result is recorded as a line/provider slowdown during that window, not explained
 Also observed live (by accident, without logs): signing out in the middle of the bench unmounted
 the drive; the running reads failed with errors in VLC (no hang, no wrong bytes) and the agent kept
 running — the designed logout behavior.
+
+### Live slowdown report after Batch 11 (2026-11-29, investigated)
+
+The owner saw 30–40 s to start videos on both providers. Findings, in order:
+
+| Measurement | Healthy (morning) | During the report | After the upload finished |
+| --- | --- | --- | --- |
+| Download (speed.cloudflare.com, 1 connection) | 1.6–1.8 MiB/s | **0.7–0.9 MiB/s** | 1.80 MiB/s |
+| TCP connect to the provider hosts | 45–95 ms | **180–465 ms** | normal |
+| Google / Dropbox request on a warm connection | ~0.6 / ~0.34 s | 0.9–1.9 / 0.66–1.7 s | ~0.62 / ~0.33 s |
+| Upload traffic on the active adapter | — | **~2 MiB/s** continuous | — |
+
+Cause: a 4.5 GiB browser upload saturating the uplink (bufferbloat delays every download), with
+the Cloudflare WARP VPN active and the Dropbox desktop app syncing; the backend logged 89 "could not
+be reached" provider failures between 15:32 and 16:07. The code was not slower: the fake-provider
+VLC check of the same build gave Google 2.0 / 2.5 s and Dropbox 3.6 / 6.3 s (identical to the end
+of Batch 10.7). After the upload: live first frame (`live-first-frame.mjs`, real VLC frames)
+Google 3.0 s / 3.2 s after a seek, Dropbox 3.1 s after a seek and 8.4 s for the first start after
+the Batch 11 Disconnect test had purged its encrypted cache (not re-measured cold).
+
+Also investigated: a user video in the connected Dropbox (not opened or listed by us; only the
+agent's timing log was read): 1,370 reads, none waiting more than 2.9 s, provider bodies at
+~1.3 MiB/s, no errors; the player buffered between requests. Likely its bitrate exceeds the
+line's ~15 Mbit/s (game recordings are often 20–50+ Mbit/s), which no streaming approach can play
+smoothly on first play; replay from the encrypted cache or a local copy are the workarounds.
+
+Mitigation advice given (outside HyperDrive): limit uploads below the uplink (Dropbox / Google
+Drive for desktop bandwidth settings, Windows `New-NetQosPolicy` throttle, router QoS/SQM), pause
+syncs or upload overnight, avoid the VPN while streaming.
+
+Diagnostic mistake recorded: PowerShell `Test-Path` treats the `[…]` in account folder names as
+a wildcard; use `-LiteralPath` (or node) when checking paths on the drive.
