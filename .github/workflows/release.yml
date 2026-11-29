@@ -176,6 +176,7 @@ jobs:
           if ($got -ne $want) { throw "WinFsp MSI checksum mismatch: $got" }
           $p = Start-Process msiexec.exe -ArgumentList '/i', 'winfsp.msi', '/qn', 'ADDLOCAL=ALL' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "WinFsp install failed: $($p.ExitCode)" }
+          if (-not (Test-Path -LiteralPath "${env:ProgramFiles(x86)}\WinFsp\lib\winfsp-x64.lib")) { throw 'WinFsp SDK missing' }
       - name: Build and run native unit tests
         shell: cmd
         run: vfs\build.cmd
