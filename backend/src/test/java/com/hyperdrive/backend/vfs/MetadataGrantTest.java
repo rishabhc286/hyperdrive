@@ -64,6 +64,16 @@ class MetadataGrantTest extends StorageIntegrationTest {
         assertThat(root.getResponse().getContentAsString())
                 .contains("\"name\":\"Projects\"", "\"kind\":\"FOLDER\"", "\"sizeBytes\":1234")
                 .doesNotContain("contentHash", "sl.fake", "fake-dropbox-refresh", "hdm_", "hda_");
+        // Batch 10.6: a file entry carries what OpenRead needs (revision, downloadable); a folder doesn't.
+        for (JsonNode e : entries) {
+            if ("FILE".equals(e.get("kind").asString())) {
+                assertThat(e.get("providerRevision").asString()).matches("^[0-9a-f]{9,64}$");
+                assertThat(e.get("canDownload").asBoolean()).isTrue();
+            } else {
+                assertThat(e.get("providerRevision").isNull()).isTrue();
+                assertThat(e.get("canDownload").asBoolean()).isFalse();
+            }
+        }
 
         // Another user's account behaves like an unknown one.
         MvcResult foreign = call("GET", "/api/v1/vfs/accounts/" + bobsBox + "/files", grant);

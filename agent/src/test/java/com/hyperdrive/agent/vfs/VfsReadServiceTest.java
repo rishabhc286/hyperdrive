@@ -143,15 +143,17 @@ class VfsReadServiceTest {
     static final class Meta implements MetadataSource {
         final Map<String, FileMeta> files = new ConcurrentHashMap<>();
         final AtomicInteger calls = new AtomicInteger();
+        final List<Account> accountList = new CopyOnWriteArrayList<>();
+        final Map<UUID, List<Entry>> listings = new ConcurrentHashMap<>();
 
         @Override
         public List<Account> accounts(MountRegistry.Mount mount) {
-            return List.of();
+            return accountList;
         }
 
         @Override
         public Page files(MountRegistry.Mount mount, UUID accountId, String directory, String continuation, int pageSize) {
-            return new Page(List.of(), null);
+            return new Page(listings.getOrDefault(accountId, List.of()), null);
         }
 
         @Override
@@ -613,5 +615,101 @@ class VfsReadServiceTest {
         } catch (Exception e) {
             return e.getClass().getSimpleName();
         }
+    }
+
+    // --- Batch 10.6: metadata reuse at open ------------------------------------------------------
+
+    private VfsMetadataService listingService() {
+        meta.accountList.clear();
+        meta.accountList.add(new MetadataSource.Account(box, "DROPBOX", "ROOT", "ACTIVE"));
+        meta.accountList.add(new MetadataSource.Account(drive, "GOOGLE_DRIVE", "ROOT", "ACTIVE"));
+        return new VfsMetadataService(meta, clock, service);
+    }
+
+    private static MetadataSource.Entry listed(String id, long size, String rev) {
+        return new MetadataSource.Entry(id, "name-not-logged", "FILE", size, null, null, rev, true);
+    }
+
+    @Test
+    void anOpenRightAfterAListingReusesItsMetadataAndKeepsEveryCheck() throws Exception {
+        long size = 5L * 1024 * 1024 + 9;
+        dropboxFile("id:L1", size, 31);
+        installDirect(box);
+        meta.listings.put(box, List.of(listed("id:L1", size, REV)));
+        VfsMetadataService listing = listingService();
+        listing.accounts(mount);
+        listing.list(mount, box, null);
+
+        int before = meta.calls.get();
+        String h = service.open(mount, box, "id:L1", size).handle();
+        assertThat(meta.calls.get()).as("no backend request for a just-listed file").isEqualTo(before);
+        assertThat(read(h, 4L * 1024 * 1024 - 3, 10).data()).isEqualTo(expected(31, 4L * 1024 * 1024 - 3, 10));
+        assertThat(provider.revisionsAsked).containsOnly(REV); // still pinned to the listed revision
+        assertThat(service.stats().get("openMetadata").toString()).contains("reused=1", "backendLookups=0");
+
+        // Same checks as with backend metadata: a size Windows doesn't show is refused, and the entry goes.
+        assertThat(code(() -> service.open(mount, box, "id:L1", size + 1))).isEqualTo("file_changed");
+        service.open(mount, box, "id:L1", size);
+        assertThat(meta.calls.get()).as("after file_changed the backend is asked again").isEqualTo(before + 1);
+
+        // A second open within the lifetime reuses what the backend just said (VLC opens 2-3 times).
+        service.open(mount, box, "id:L1", size);
+        assertThat(meta.calls.get()).isEqualTo(before + 1);
+
+        // Expired after 30 s; another account never sees it; a new mount generation forgets everything.
+        clock.advance(RecentMetadata.TTL.plusSeconds(1));
+        service.open(mount, box, "id:L1", size);
+        assertThat(meta.calls.get()).isEqualTo(before + 2);
+        assertThat(code(() -> service.open(mount, drive, "id:L1", size))).isEqualTo("not_found");
+        listing.list(mount, box, null);
+        newMount();
+        installDirect(box);
+        service.open(mount, box, "id:L1", size);
+        assertThat(meta.calls.get()).isEqualTo(before + 4);
+    }
+
+    @Test
+    void reuseIsDroppedOnDisconnectAndNeverKeepsIncompleteOrOldBackendEntries() throws Exception {
+        dropboxFile("id:L2", 1000, 1);
+        dropboxFile("id:L3", 1000, 2);
+        dropboxFile("id:L4", 1000, 3);
+        meta.listings.put(box, List.of(listed("id:L2", 1000, REV),
+                new MetadataSource.Entry("id:L3", "n", "FILE", 1000L, null, null), // backend without the fields
+                listed("id:L4", 1000, null))); // Dropbox entry without a revision: never reused
+        VfsMetadataService listing = listingService();
+        listing.accounts(mount);
+        listing.list(mount, box, null);
+        int before = meta.calls.get();
+        service.open(mount, box, "id:L3", 1000);
+        service.open(mount, box, "id:L4", 1000);
+        assertThat(meta.calls.get()).isEqualTo(before + 2);
+        service.dropAccount(box); // disconnect
+        service.open(mount, box, "id:L2", 1000);
+        assertThat(meta.calls.get()).isEqualTo(before + 3);
+
+        // Listing without a known account provider (accounts never listed in this generation): not kept.
+        newMount();
+        new VfsMetadataService(meta, clock, service).list(mount, box, null);
+        int again = meta.calls.get();
+        service.open(mount, box, "id:L2", 1000);
+        assertThat(meta.calls.get()).isEqualTo(again + 1);
+    }
+
+    @Test
+    void aReusedGoogleEntryStillFailsOnAChangedFileAndIsForgotten() throws Exception {
+        googleFile("gL1", 2000, 4);
+        installDirect(drive);
+        meta.listings.put(drive, List.of(listed("gL1", 2000, "0Bhead")));
+        VfsMetadataService listing = listingService();
+        listing.accounts(mount);
+        listing.list(mount, drive, null);
+        int before = meta.calls.get();
+        String h = service.open(mount, drive, "gL1", 2000).handle();
+        assertThat(meta.calls.get()).isEqualTo(before);
+        provider.files.put("gL1", new Generated.File(2500, 5, null)); // changed at Google meanwhile
+        assertThat(code(() -> read(h, 0, 10))).isEqualTo("file_changed"); // size checked per request
+        meta.files.put(drive + "/gL1", new MetadataSource.FileMeta("gL1", "GOOGLE_DRIVE", "FILE", 2500L, "0Bnew", true));
+        assertThat(code(() -> service.open(mount, drive, "gL1", 2000))).isEqualTo("file_changed"); // backend asked
+        assertThat(meta.calls.get()).isEqualTo(before + 1);
     }
 }

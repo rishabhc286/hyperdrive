@@ -52,7 +52,8 @@ class StreamBufferTest {
         volatile long latencyMs;
         volatile CountDownLatch gate;
         volatile ReadException failAll;
-        volatile ReadException failAhead; // fails fetches whose token isn't a foreground one
+        volatile ReadException failAhead; // fails read-ahead fetches only
+        final AtomicInteger busyForeground = new AtomicInteger(); // Batch 10.6: refuse N foreground fetches
         final List<CancelToken> foreground = new CopyOnWriteArrayList<>();
 
         Fake(long size) {
@@ -82,7 +83,13 @@ class StreamBufferTest {
                 if (failAll != null) {
                     throw failAll;
                 }
-                if (failAhead != null && !foreground.contains(cancel)) {
+                if (!Thread.currentThread().getName().startsWith("agent-read-ahead")
+                        && busyForeground.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
+                    throw new ReadException("too_busy", 503);
+                }
+                // Batch 10.6: foreground fetches run on their own token (on a pool thread), so read-ahead
+                // is recognised by its thread.
+                if (failAhead != null && Thread.currentThread().getName().startsWith("agent-read-ahead")) {
                     throw failAhead;
                 }
                 return new ReadService.ReadResult(expected(offset, length), length, offset, offset + length == size, false,
@@ -355,5 +362,233 @@ class StreamBufferTest {
         }
         AtomicReference<String> unused = new AtomicReference<>();
         assertThat(unused.get()).isNull();
+    }
+
+    // --- Batch 10.6: early answers and early, growing read-ahead ---------------------------------
+
+    /** Reports a validated prefix of each fetch at once, then finishes only when released (or fails). */
+    static final class Progressive implements StreamBuffer.Fetcher {
+        final long size;
+        final int prefix;
+        final List<long[]> fetches = new CopyOnWriteArrayList<>();
+        final AtomicInteger inFlight = new AtomicInteger();
+        final AtomicInteger cancelled = new AtomicInteger();
+        volatile CountDownLatch finish = new CountDownLatch(1);
+        volatile ReadException failOnce;
+
+        Progressive(long size, int prefix) {
+            this.size = size;
+            this.prefix = prefix;
+        }
+
+        @Override
+        public ReadService.ReadResult fetch(long offset, int length, CancelToken cancel) throws ReadException {
+            fetches.add(new long[] {offset, length, 0});
+            return new ReadService.ReadResult(expected(offset, length), length, offset, offset + length == size, false, null,
+                    ChunkCache.Outcome.BYPASS, "provider_not_version_bound", null, length, 0);
+        }
+
+        @Override
+        public ReadService.ReadResult fetch(long offset, int length, CancelToken cancel,
+                com.hyperdrive.agent.read.ReadProgress progress) throws ReadException {
+            fetches.add(new long[] {offset, length, 1});
+            inFlight.incrementAndGet();
+            try {
+                byte[] data = new byte[length];
+                byte[] all = expected(offset, length);
+                int n = Math.min(prefix, length);
+                System.arraycopy(all, 0, data, 0, n);
+                if (progress != null) {
+                    progress.available(data, n);
+                }
+                while (!finish.await(5, TimeUnit.MILLISECONDS)) {
+                    if (cancel.isCancelled()) {
+                        cancelled.incrementAndGet();
+                        throw new ReadException("cancelled", 409);
+                    }
+                }
+                ReadException fail = failOnce;
+                if (fail != null) {
+                    failOnce = null;
+                    throw fail;
+                }
+                System.arraycopy(all, n, data, n, length - n);
+                return new ReadService.ReadResult(data, length, offset, offset + length == size, true, "0123456789a",
+                        ChunkCache.Outcome.MISS, null, null, length, 0);
+            } catch (InterruptedException e) {
+                throw new ReadException("cancelled", 409);
+            } finally {
+                inFlight.decrementAndGet();
+            }
+        }
+    }
+
+    @Test
+    void aReadIsAnsweredFromBytesThatArrivedWhileTheBlockKeepsDownloading() throws Exception {
+        pool.settings(StreamingSettings.validated(true, 64L * MiB, 256L * MiB, 0)); // no read-ahead noise
+        long size = 16L * MiB;
+        int dropboxUnit = 4 * MiB;
+        Progressive p = new Progressive(size, 256 * KiB);
+        java.util.concurrent.atomic.AtomicLong lateProvider = new java.util.concurrent.atomic.AtomicLong();
+        StreamBuffer b = new StreamBuffer(pool, account, size, dropboxUnit, p, (pb, cb) -> lateProvider.addAndGet(pb));
+
+        long t0 = System.nanoTime();
+        StreamBuffer.Served first = b.read(0, 64 * KiB, new CancelToken());
+        assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0)).as("answered before the 4 MiB arrived")
+                .isLessThan(2000);
+        assertThat(first.data()).isEqualTo(expected(0, 64 * KiB));
+        assertThat(first.earlyBytes()).isEqualTo(64L * KiB);
+        assertThat(b.read(64 * KiB, 64 * KiB, new CancelToken()).data()).isEqualTo(expected(64 * KiB, 64 * KiB));
+        assertThat(p.fetches).hasSize(1); // one 4 MiB request for the whole block, still running
+
+        // Bytes that haven't arrived yet: the read waits (never partial), then is exact.
+        Future<StreamBuffer.Served> later = threads.submit(() -> b.read(MiB, 64 * KiB, new CancelToken()));
+        Thread.sleep(200);
+        assertThat(later.isDone()).isFalse();
+        p.finish.countDown();
+        assertThat(later.get(5, TimeUnit.SECONDS).data()).isEqualTo(expected(MiB, 64 * KiB));
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (lateProvider.get() == 0 && System.nanoTime() < until) {
+            Thread.sleep(5);
+        }
+        assertThat(lateProvider.get()).as("the early answer's provider bytes are counted once, late").isEqualTo(4L * MiB);
+        assertThat(pool.bytesAnsweredEarly.get()).isEqualTo(128L * KiB);
+        assertThat(p.fetches).hasSize(1);
+        b.close();
+        assertThat(pool.bytesHeld.get()).isZero();
+    }
+
+    @Test
+    void aFetchFailingAfterAnEarlyAnswerNeverServesWrongBytesAndCloseStopsARunningFetch() throws Exception {
+        pool.settings(StreamingSettings.validated(true, 64L * MiB, 256L * MiB, 0));
+        long size = 8L * MiB;
+        Progressive p = new Progressive(size, 128 * KiB);
+        p.failOnce = new ReadException("truncated_response", 502);
+        StreamBuffer b = new StreamBuffer(pool, account, size, 4 * MiB, p);
+        assertThat(b.read(0, 64 * KiB, new CancelToken()).data()).isEqualTo(expected(0, 64 * KiB));
+        p.finish.countDown(); // the rest of the response "fails": the block is dropped, never half-kept
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (p.inFlight.get() > 0 && System.nanoTime() < until) {
+            Thread.sleep(5);
+        }
+        // Beyond the validated prefix the bytes are fetched again and are exact.
+        assertThat(b.read(2L * MiB, 64 * KiB, new CancelToken()).data()).isEqualTo(expected(2L * MiB, 64 * KiB));
+        assertThat(b.read(0, 64 * KiB, new CancelToken()).data()).isEqualTo(expected(0, 64 * KiB));
+
+        // Close while a block is still downloading after an early answer: the fetch is cancelled.
+        Progressive q = new Progressive(size, 128 * KiB);
+        StreamBuffer c = new StreamBuffer(pool, account, size, 4 * MiB, q);
+        assertThat(c.read(4L * MiB, 1000, new CancelToken()).data()).isEqualTo(expected(4L * MiB, 1000));
+        c.close();
+        until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (q.inFlight.get() > 0 && System.nanoTime() < until) {
+            Thread.sleep(5);
+        }
+        assertThat(q.cancelled.get()).isEqualTo(1);
+        b.close();
+        assertThat(pool.bytesHeld.get()).isZero();
+    }
+
+    @Test
+    void aReadCancelledWhileWaitingStopsItsFetchButAnAnsweredOneKeepsDownloading() throws Exception {
+        pool.settings(StreamingSettings.validated(true, 64L * MiB, 256L * MiB, 0));
+        long size = 8L * MiB;
+        Progressive p = new Progressive(size, 0); // nothing arrives early
+        StreamBuffer b = new StreamBuffer(pool, account, size, 4 * MiB, p);
+        CancelToken t = new CancelToken();
+        Future<?> waiting = threads.submit(() -> b.read(0, 1000, t));
+        Thread.sleep(100);
+        t.cancel(); // deadline / handle closed while waiting
+        assertThatThrownBy(() -> waiting.get(5, TimeUnit.SECONDS)).hasCauseInstanceOf(ReadException.class);
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (p.inFlight.get() > 0 && System.nanoTime() < until) {
+            Thread.sleep(5);
+        }
+        assertThat(p.cancelled.get()).isEqualTo(1);
+        b.close();
+    }
+
+    @Test
+    void readAheadStartsOnTheFirstReadFromTheBeginningAndGrowsWithWhatIsConsumed() throws Exception {
+        long size = 256L * MiB;
+        Fake f = new Fake(size);
+        StreamBuffer b = new StreamBuffer(pool, account, size, UNIT, f);
+        read(b, f, 0, 64 * KiB);
+        waitIdle(f);
+        assertThat(pool.readAheadRequests.get()).as("first read from offset 0 reads ahead at once").isEqualTo(2);
+        long firstEnd = f.fetches.stream().mapToLong(x -> x[0] + x[1]).max().orElse(0);
+        assertThat(firstEnd).as("small first window").isLessThanOrEqualTo(64L * KiB + StreamBuffer.INITIAL_AHEAD + UNIT);
+        assertThat(f.fetches).allMatch(x -> x[1] <= UNIT); // the small window is split into parallel requests
+
+        for (long off = 64 * KiB; off < 6L * MiB; off += 64 * KiB) {
+            read(b, f, off, 64 * KiB);
+        }
+        waitIdle(f);
+        long end = f.fetches.stream().mapToLong(x -> x[0] + x[1]).max().orElse(0);
+        assertThat(end).as("grew with consumption").isGreaterThan(6L * MiB + 4L * MiB);
+        assertThat(end).as("never beyond the configured window").isLessThanOrEqualTo(6L * MiB + pool.settings().readAheadBytes() + UNIT);
+    }
+
+    @Test
+    void shortRunsAroundScatteredReadsKeepASmallWindow() throws Exception {
+        long size = 1024L * MiB;
+        Fake f = new Fake(size);
+        StreamBuffer b = new StreamBuffer(pool, account, size, UNIT, f);
+        Random r = new Random(3);
+        int runs = 8;
+        for (int i = 0; i < runs; i++) {
+            long at = (long) (r.nextDouble() * (size - 8 * MiB)) / (4 * KiB) * (4 * KiB) + 4 * KiB;
+            // Like Windows around a 4 KiB application read: the read, then its own read-ahead.
+            read(b, f, at, 4 * KiB);
+            read(b, f, at + 4 * KiB, 64 * KiB);
+            read(b, f, at + 68 * KiB, 64 * KiB);
+            waitIdle(f);
+        }
+        long perRunBound = 2L * UNIT + StreamBuffer.INITIAL_AHEAD + StreamBuffer.AHEAD_GROWTH * 132L * KiB + UNIT;
+        assertThat(f.fetchedBytes()).as("bounded per short run (10.5 fetched up to the full 16 MiB window each)")
+                .isLessThanOrEqualTo(runs * perRunBound);
+    }
+
+    @Test
+    void aForegroundReadRefusedAsTooBusyIsRetriedBrieflyInsteadOfFailing() throws Exception {
+        pool.settings(StreamingSettings.validated(true, 64L * MiB, 256L * MiB, 0));
+        long size = 4L * MiB;
+        Fake f = new Fake(size);
+        f.busyForeground.set(3);
+        StreamBuffer b = new StreamBuffer(pool, account, size, UNIT, f);
+        assertThat(read(b, f, 100, 1000).data()).isEqualTo(expected(100, 1000));
+        assertThat(pool.foregroundBusyRetries.get()).isEqualTo(3);
+        f.busyForeground.set(1_000_000); // persistently busy: still fails, within the bound
+        long t0 = System.nanoTime();
+        assertThatThrownBy(() -> read(b, f, 2L * MiB, 10)).extracting(e -> ((ReadException) e).code()).isEqualTo("too_busy");
+        assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0)).isLessThan(StreamBuffer.BUSY_RETRY_MS + 1500);
+    }
+
+    @Test
+    void readAheadWaitsWhileTheBlockBeingReadStillHasMostOfItsBytesToArrive() throws Exception {
+        long size = 64L * MiB;
+        Progressive p = new Progressive(size, 256 * KiB); // block 0: 256 KiB arrived, ~3.75 MiB to go
+        StreamBuffer b = new StreamBuffer(pool, account, size, 4 * MiB, p);
+        assertThat(b.read(0, 64 * KiB, new CancelToken()).data()).isEqualTo(expected(0, 64 * KiB));
+        assertThat(b.read(64 * KiB, 64 * KiB, new CancelToken()).data()).isEqualTo(expected(64 * KiB, 64 * KiB));
+        Thread.sleep(100);
+        assertThat(p.fetches).as("no second 4 MiB request competing with the one being read").hasSize(1);
+        assertThat(pool.readAheadDeferrals.get()).isPositive();
+        p.finish.countDown(); // block 0 complete: the next read starts read-ahead
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (p.inFlight.get() > 0 && System.nanoTime() < until) {
+            Thread.sleep(5);
+        }
+        // Keep reading until the growing window reaches block 1 (4 MiB).
+        for (long off = 128 * KiB; off < 2L * MiB; off += 64 * KiB) {
+            assertThat(b.read(off, 64 * KiB, new CancelToken()).data()).isEqualTo(expected(off, 64 * KiB));
+        }
+        until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (p.fetches.size() < 2 && System.nanoTime() < until) {
+            Thread.sleep(5);
+        }
+        assertThat(p.fetches.size()).isGreaterThanOrEqualTo(2);
+        assertThat(p.fetches.get(1)[0]).isEqualTo(4L * MiB);
+        b.close();
     }
 }

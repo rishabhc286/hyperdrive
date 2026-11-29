@@ -23,7 +23,8 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * Calls only three fixed backend routes with the mount's metadata grant:
  * {@code GET /api/v1/vfs/accounts}, {@code GET /api/v1/vfs/accounts/{id}/files} and (Batch 9)
- * {@code GET /api/v1/vfs/accounts/{id}/files/{fileId}}. The origin was
+ * {@code GET /api/v1/vfs/accounts/{id}/files/{fileId}} (listing entries also carry
+ * {@code providerRevision}/{@code canDownload} since Batch 10.6). The origin was
  * validated when the mount was created; redirects are refused; bodies are size-bounded and
  * strictly parsed. There is no generic forwarding.
  */
@@ -106,7 +107,12 @@ public final class BackendMetadataClient implements MetadataSource {
                     throw invalid();
                 }
             }
-            entries.add(new Entry(id, name, kind, sizeBytes, modified, text(item, "directoryLocator", 4096)));
+            JsonNode download = item.get("canDownload");
+            if (download != null && !download.isNull() && !download.isBoolean()) {
+                throw invalid();
+            }
+            entries.add(new Entry(id, name, kind, sizeBytes, modified, text(item, "directoryLocator", 4096),
+                    text(item, "providerRevision", 256), download == null || download.isNull() ? null : download.asBoolean()));
         }
         String next = text(body, "continuation", 8192);
         return new Page(entries, next);

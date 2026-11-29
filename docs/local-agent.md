@@ -318,3 +318,20 @@ executors, per-account back-off, counters); design in ADR 0006, numbers in docs/
   `readAheadRequests`, `readAheadInFlight`, `readAheadBackoffs`, `unbufferedFallbacks`.
 - DEBUG log lines `perf provider-request …` / `perf mounted-read …` (timings, sizes, provider,
   HTTP version; never ids, names, tokens or contents) for measurements. Off at the default INFO level.
+
+## Faster open and first bytes (Batch 10.6, ADR 0007)
+
+- `vfs/RecentMetadata`: complete file entries from this mount's listings and opens, 30 s, per
+  generation/account/file id, ≤ 20,000 entries; `VfsReadService.open` uses them before asking the
+  backend. `GET /local/v1/vfs/status` → `reads.openMetadata`: `reused`, `backendLookups`.
+  DEBUG `perf mounted-open metadata=recent|backend metadataMs=…`.
+- `read/ReadProgress`: `ProviderReader` reports validated bytes as they arrive (every 16 KiB, after
+  all header checks); `ChunkCache` forwards it for whole-chunk misses (admission unchanged);
+  `StreamBuffer` fetches on pool threads and answers reads from arrived bytes.
+- Read-ahead: offset-0 or one-tight-continuation start, window 1 MiB + 2 × bytes read in the run
+  (≤ setting), small windows split into two parallel requests. Foreground `too_busy` retried ≤ 2 s.
+- New counters in `reads.streaming`: `bytesAnsweredEarly`, `foregroundBusyRetries`,
+  `readAheadDeferrals` (read-ahead held back while the block being read has > 2 MiB to arrive);
+  `perf mounted-read` adds `earlyBytes`. Cache status counters add `orphanFills` (chunk fetches an
+  application started that finished into the cache after their readers left; ≤ 2 at a time; cancelled
+  on unmount, new mount, disconnect, logout).

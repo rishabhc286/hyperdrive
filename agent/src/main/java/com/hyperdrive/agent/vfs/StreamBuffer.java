@@ -2,6 +2,7 @@ package com.hyperdrive.agent.vfs;
 
 import com.hyperdrive.agent.read.CancelToken;
 import com.hyperdrive.agent.read.ReadException;
+import com.hyperdrive.agent.read.ReadProgress;
 import com.hyperdrive.agent.read.ReadService;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -9,12 +10,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Memory-only read buffer of ONE open read handle (Batch 10.5, ADR 0006).
@@ -23,9 +20,17 @@ import java.util.concurrent.TimeoutException;
  *   <li>The file is divided into fixed, aligned blocks ({@code unit}). A read is served from blocks
  *       already in memory; missing blocks are fetched through the handle's existing validated read
  *       path (credentials, version checks, Batch 7 cache rules), at most 4 MiB per request.</li>
- *   <li>After a sequential pattern (two reads in a row continuing where the last ended), blocks up to
- *       {@code readAheadBytes} ahead are fetched in the background, with bounded concurrency. Random
- *       access never triggers read-ahead; a seek away cancels read-ahead outside the new window.</li>
+ *   <li>Batch 10.6, read-ahead starts early and grows: a run that starts at offset 0 (a file read from
+ *       its beginning) or that continues once (a read starting where the last ended) fetches ahead at
+ *       once, with a small window ({@link #INITIAL_AHEAD}) that grows with the bytes the run has
+ *       actually consumed ({@link #AHEAD_GROWTH} x) up to the configured {@code readAheadBytes}. An
+ *       isolated read elsewhere fetches nothing ahead; a seek away resets the window and cancels
+ *       read-ahead outside the new one. While the window is small it is split into two requests so
+ *       they run in parallel (within the unchanged 2 / 3 / 4 limits).</li>
+ *   <li>Batch 10.6, early answers: every fetch runs on a pool thread and reports validated bytes as
+ *       they arrive ({@link ReadProgress}); a read whose bytes have arrived is answered right away while
+ *       the rest of the block keeps downloading. All-or-nothing towards the VFS is unchanged: a read
+ *       returns its complete range or fails.</li>
  *   <li>Never past EOF, never more than the per-handle and global byte limits; LRU eviction of blocks
  *       nobody is reading. A block holds bytes of this handle's fixed version context only.</li>
  *   <li>Plaintext stays in the Java heap; it is dropped (and best-effort zeroed) on close. Java gives
@@ -38,26 +43,58 @@ final class StreamBuffer {
     @FunctionalInterface
     interface Fetcher {
         ReadService.ReadResult fetch(long offset, int length, CancelToken cancel) throws ReadException;
+
+        /** Batch 10.6: same fetch, reporting validated bytes as they arrive (default: nothing early). */
+        default ReadService.ReadResult fetch(long offset, int length, CancelToken cancel, ReadProgress progress)
+                throws ReadException {
+            return fetch(offset, length, cancel);
+        }
     }
 
-    record Served(byte[] data, int length, boolean eof, long providerBytes, long cacheBytes, long bufferBytes) {
+    /** Provider/cache bytes of a fetch whose creating read was answered before the fetch finished. */
+    @FunctionalInterface
+    interface LateBytes {
+        void add(long providerBytes, long cacheBytes);
+    }
+
+    /** {@code earlyBytes}: bytes answered from a block that was still downloading. */
+    record Served(byte[] data, int length, boolean eof, long providerBytes, long cacheBytes, long bufferBytes,
+            long earlyBytes) {
+        Served(byte[] data, int length, boolean eof, long providerBytes, long cacheBytes, long bufferBytes) {
+            this(data, length, eof, providerBytes, cacheBytes, bufferBytes, 0);
+        }
     }
 
     static final int MAX_FETCH = ReadService.MAX_READ_BYTES;
     /** A read counts as continuing the stream if it starts at most this far before/after the last end. */
     static final long SEQ_BACK = 256 * 1024;
     static final long SEQ_GAP = 2 * 1024 * 1024;
-    static final int SEQ_STREAK = 2;
+    /** Batch 10.6: first read-ahead window of a run, and how fast it grows with consumed bytes. */
+    static final long INITIAL_AHEAD = 1024 * 1024;
+    /** A continuation at most this far past the last end counts as tight (starts read-ahead at once). */
+    static final long SEQ_TIGHT = 256 * 1024;
+    static final int AHEAD_GROWTH = 2;
+    /** Read-ahead waits while the block being read has more than this left to arrive. */
+    static final long AHEAD_DEFER_BYTES = 2L * 1024 * 1024;
+    /** Batch 10.6: a foreground fetch refused as too busy is retried for at most this long. */
+    static final long BUSY_RETRY_MS = 2000;
+    static final long BUSY_RETRY_STEP_MS = 25;
 
     private static final class Block {
         final long index;
         final long start;
         final int length;
         final boolean ahead;
-        final CompletableFuture<Void> done = new CompletableFuture<>();
         CancelToken cancel;
         byte[] array;
         int arrayOffset;
+        /** Batch 10.6: validated bytes that already arrived while the fetch runs (array not owned). */
+        byte[] partial;
+        int partialOffset;
+        int filled;
+        boolean finished;
+        /** The creating read answered from {@code partial}: the fetch reports its bytes late. */
+        boolean lateAttribution;
         ReadException failure;
         long providerBytes;
         long cacheBytes;
@@ -80,9 +117,13 @@ final class StreamBuffer {
     private final long size;
     private final int unit;
     private final Fetcher fetcher;
+    private final LateBytes late;
     private final TreeMap<Long, Block> blocks = new TreeMap<>();
     private long held;
     private long lastEnd = -1;
+    private long runStart = -1;
+    private long runBytes;
+    private int tight;
     private int streak;
     private int aheadGroups;
     private long useClock;
@@ -90,11 +131,16 @@ final class StreamBuffer {
     private ReadException broken;
 
     StreamBuffer(StreamPool pool, UUID account, long size, int unit, Fetcher fetcher) {
+        this(pool, account, size, unit, fetcher, (p, c) -> { });
+    }
+
+    StreamBuffer(StreamPool pool, UUID account, long size, int unit, Fetcher fetcher, LateBytes late) {
         this.pool = pool;
         this.account = account;
         this.size = size;
         this.unit = unit;
         this.fetcher = fetcher;
+        this.late = late;
     }
 
     Served read(long offset, int length, CancelToken cancel) throws ReadException {
@@ -106,7 +152,7 @@ final class StreamBuffer {
         pool.bytesRequested.addAndGet(want);
         List<Block> mine = new ArrayList<>();
         List<Block> created = new ArrayList<>();
-        boolean sequential;
+        long window;
         boolean unbuffered = false;
         synchronized (this) {
             if (closed) {
@@ -115,7 +161,7 @@ final class StreamBuffer {
             if (broken != null) {
                 throw broken;
             }
-            sequential = notePattern(offset, end);
+            window = notePattern(offset, end);
             for (long i = offset / unit; i <= (end - 1) / unit; i++) {
                 Block b = blocks.get(i);
                 if (b == null) {
@@ -144,38 +190,62 @@ final class StreamBuffer {
             ReadService.ReadResult r = fetcher.fetch(offset, want, cancel);
             return new Served(r.data(), r.length(), offset + r.length() == size, r.providerBytes(), r.cacheBytes(), 0);
         }
+        AtomicBoolean answered = new AtomicBoolean();
         try {
-            List<List<Block>> groups = groups(created);
-            List<Future<?>> parallel = new ArrayList<>();
-            for (int g = 1; g < groups.size(); g++) {
-                List<Block> group = groups.get(g);
+            // Every new group is fetched on a pool thread (Batch 10.6), so this read can be answered from
+            // the validated prefix while the rest keeps arriving. Each group has its own token: this read's
+            // cancellation (deadline, close) stops it only while the read still waits for it; close,
+            // unmount and a remote change stop it through the buffer as before.
+            for (List<Block> group : groups(created)) {
+                CancelToken token = new CancelToken();
+                synchronized (this) {
+                    for (Block b : group) {
+                        b.cancel = token;
+                    }
+                }
+                cancel.onCancel(() -> {
+                    if (!answered.get()) {
+                        token.cancel();
+                    }
+                });
                 try {
-                    parallel.add(pool.foregroundExecutor.submit(() -> fetchGroup(group, cancel, false)));
+                    pool.foregroundExecutor.submit(() -> fetchGroup(group, token, false));
                 } catch (RejectedExecutionException e) {
-                    fetchGroup(group, cancel, false);
+                    fetchGroup(group, token, false);
                 }
             }
-            if (!groups.isEmpty()) {
-                fetchGroup(groups.get(0), cancel, false);
-            }
-            if (sequential) {
-                scheduleReadAhead(end);
+            if (window > 0) {
+                scheduleReadAhead(end, window);
             }
             byte[] out = new byte[want];
             long provider = 0;
             long cache = 0;
             long fromBuffer = 0;
+            long early = 0;
             for (Block b : mine) {
-                await(b, cancel);
                 long from = Math.max(offset, b.start);
                 long to = Math.min(end, b.start + b.length);
                 int n = (int) (to - from);
+                await(b, (int) (to - b.start), cancel);
                 synchronized (this) {
                     if (closed) {
                         throw new ReadException("cancelled", 409);
                     }
                     if (broken != null) {
                         throw broken;
+                    }
+                    if (!b.ready && b.failure == null && !b.released && b.partial != null && b.filled >= to - b.start) {
+                        // Batch 10.6: these bytes already arrived (validated); the block keeps downloading.
+                        System.arraycopy(b.partial, b.partialOffset + (int) (from - b.start), out, (int) (from - offset), n);
+                        b.used = true;
+                        b.lastUse = ++useClock;
+                        early += n;
+                        if (created.contains(b)) {
+                            b.lateAttribution = true;
+                        } else {
+                            fromBuffer += n;
+                        }
+                        continue;
                     }
                     if (b.failure != null || !b.ready) {
                         if (b.failure != null && !b.ahead && created.contains(b)) {
@@ -201,12 +271,12 @@ final class StreamBuffer {
                 provider += r.providerBytes();
                 cache += r.cacheBytes();
             }
-            for (Future<?> f : parallel) {
-                f.cancel(false);
-            }
+            answered.set(true);
             pool.bytesFromBuffer.addAndGet(fromBuffer);
-            return new Served(out, want, end == size, provider, cache, fromBuffer);
+            pool.bytesAnsweredEarly.addAndGet(early);
+            return new Served(out, want, end == size, provider, cache, fromBuffer, early);
         } finally {
+            answered.set(true);
             synchronized (this) {
                 for (Block b : mine) {
                     b.pins--;
@@ -222,20 +292,39 @@ final class StreamBuffer {
         }
     }
 
-    /** Sequential detection; on a seek away, read-ahead outside the new position is cancelled. */
-    private boolean notePattern(long offset, long end) {
+    /**
+     * Sequential detection (Batch 10.6): returns the read-ahead window for this read, 0 for none. A run
+     * that started at offset 0 or has continued at least once gets {@link #INITIAL_AHEAD} plus
+     * {@link #AHEAD_GROWTH} x the bytes it has consumed, capped by the setting. On a seek away the run
+     * restarts and read-ahead outside the new position is cancelled.
+     */
+    private long notePattern(long offset, long end) {
         boolean continues = lastEnd >= 0 && offset >= lastEnd - SEQ_BACK && offset <= lastEnd + SEQ_GAP;
         if (continues) {
             streak++;
+            if (offset >= lastEnd - SEQ_BACK && offset <= lastEnd + SEQ_TIGHT) {
+                tight++;
+            }
+            // Only new bytes count as consumption (re-reads and skipped gaps don't grow the window).
+            runBytes += Math.max(0, end - Math.max(offset, lastEnd));
             lastEnd = Math.max(lastEnd, end);
         } else {
             streak = 0;
+            tight = 0;
             if (lastEnd >= 0) {
                 cancelAheadOutside(offset);
             }
+            runStart = offset;
+            runBytes = end - offset;
             lastEnd = end;
         }
-        return streak >= SEQ_STREAK;
+        long max = pool.settings().readAheadBytes();
+        // Starts: a file read from its beginning, one tight continuation, or the 10.5 rule (two continuations).
+        if (max <= 0 || !(runStart == 0 || tight >= 1 || streak >= 2)) {
+            return 0;
+        }
+        long grown = runBytes > (max - INITIAL_AHEAD) / AHEAD_GROWTH ? max : INITIAL_AHEAD + AHEAD_GROWTH * runBytes;
+        return Math.min(max, grown);
     }
 
     private void cancelAheadOutside(long offset) {
@@ -247,14 +336,23 @@ final class StreamBuffer {
         }
     }
 
-    private void scheduleReadAhead(long from) {
-        long window = pool.settings().readAheadBytes();
+    private void scheduleReadAhead(long from, long window) {
         if (window <= 0 || pool.backingOff(account)) {
             return;
         }
+        // A small window is split in two so both requests run at once; a grown one uses 4 MiB requests.
+        long perRequest = Math.max(unit, Math.min(MAX_FETCH, window / 2 / unit * unit));
         List<List<Block>> toFetch = new ArrayList<>();
         synchronized (this) {
             if (closed || broken != null) {
+                return;
+            }
+            // Don't split the line with the block the reader is waiting on: start the next request only
+            // when the current block has at most AHEAD_DEFER_BYTES left to arrive (about one provider
+            // wait at line rate), so its first byte lands about when the current one completes.
+            Block current = from > 0 ? blocks.get((from - 1) / unit) : null;
+            if (current != null && !current.finished && current.length - current.filled > AHEAD_DEFER_BYTES) {
+                pool.readAheadDeferrals.incrementAndGet();
                 return;
             }
             long limit = Math.min(size, from + window);
@@ -271,7 +369,7 @@ final class StreamBuffer {
                 List<Block> group = new ArrayList<>();
                 long bytes = 0;
                 CancelToken token = new CancelToken();
-                while (i <= lastIndex && !blocks.containsKey(i) && bytes + unitLength(i) <= MAX_FETCH) {
+                while (i <= lastIndex && !blocks.containsKey(i) && bytes + unitLength(i) <= perRequest) {
                     Block b = newBlock(i, true);
                     if (b == null) {
                         break;
@@ -308,8 +406,9 @@ final class StreamBuffer {
                     for (Block b : group) {
                         b.failure = new ReadException("cancelled", 409);
                         drop(b, false);
-                        b.done.complete(null);
+                        b.finished = true;
                     }
+                    notifyAll();
                 }
                 pool.releaseAhead(account);
             }
@@ -327,12 +426,40 @@ final class StreamBuffer {
         for (Block b : group) {
             length += b.length;
         }
+        ReadProgress progress = new ReadProgress() {
+            @Override
+            public boolean finishForCache() {
+                return !ahead; // an application is reading this block: let its chunk reach the cache
+            }
+
+            @Override
+            public void available(byte[] data, int available) {
+            synchronized (StreamBuffer.this) {
+                if (closed) {
+                    return;
+                }
+                for (Block b : group) {
+                    int rel = (int) (b.start - offset);
+                    int got = Math.max(0, Math.min(b.length, available - rel));
+                    if (!b.ready && !b.released && (b.partial == data || got >= b.filled)) {
+                        b.partial = data;
+                        b.partialOffset = rel;
+                        b.filled = got;
+                    }
+                }
+                StreamBuffer.this.notifyAll();
+            }
+            }
+        };
+        boolean lateBytes = false;
+        long lateProvider = 0;
+        long lateCache = 0;
         try {
             if (cancel.isCancelled()) {
                 // Cancelled while queued (seek away, close): no provider request at all.
                 throw new ReadException("cancelled", 409);
             }
-            ReadService.ReadResult r = fetcher.fetch(offset, length, cancel);
+            ReadService.ReadResult r = fetchRetryingBusy(offset, length, cancel, progress, ahead);
             if (r.length() != length) {
                 throw new ReadException("invalid_provider_response", 502);
             }
@@ -347,9 +474,15 @@ final class StreamBuffer {
                         b.array = r.data();
                         b.arrayOffset = (int) (b.start - offset);
                         b.ready = !b.released;
+                        b.partial = null;
                     }
                     group.get(0).providerBytes = r.providerBytes();
                     group.get(0).cacheBytes = r.cacheBytes();
+                }
+                if (group.get(0).lateAttribution) {
+                    lateBytes = true;
+                    lateProvider = r.providerBytes();
+                    lateCache = r.cacheBytes();
                 }
             }
             if (ahead) {
@@ -360,6 +493,7 @@ final class StreamBuffer {
             synchronized (this) {
                 for (Block b : group) {
                     b.failure = e;
+                    b.partial = null;
                     drop(b, false);
                 }
                 if ("file_changed".equals(e.code())) {
@@ -372,8 +506,39 @@ final class StreamBuffer {
                 backOffFor(e);
             }
         } finally {
-            for (Block b : group) {
-                b.done.complete(null);
+            synchronized (this) {
+                for (Block b : group) {
+                    b.finished = true;
+                }
+                notifyAll();
+            }
+        }
+        if (lateBytes) {
+            late.add(lateProvider, lateCache);
+        }
+    }
+
+    /**
+     * A foreground fetch refused as {@code too_busy} (read-ahead of other handles holding the account's
+     * provider slots) waits briefly and tries again instead of failing the application's read.
+     */
+    private ReadService.ReadResult fetchRetryingBusy(long offset, int length, CancelToken cancel, ReadProgress progress,
+            boolean ahead) throws ReadException {
+        long until = System.nanoTime() + BUSY_RETRY_MS * 1_000_000L;
+        while (true) {
+            try {
+                return fetcher.fetch(offset, length, cancel, progress);
+            } catch (ReadException e) {
+                if (ahead || !"too_busy".equals(e.code()) || cancel.isCancelled() || System.nanoTime() > until) {
+                    throw e;
+                }
+                pool.foregroundBusyRetries.incrementAndGet();
+                try {
+                    Thread.sleep(BUSY_RETRY_STEP_MS);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw new ReadException("cancelled", 409);
+                }
             }
         }
     }
@@ -390,22 +555,23 @@ final class StreamBuffer {
         }
     }
 
-    private void await(Block b, CancelToken cancel) throws ReadException {
-        while (true) {
-            if (cancel.isCancelled()) {
-                throw new ReadException("cancelled", 409);
+    /** Waits until the block is finished or its first {@code need} bytes have arrived. */
+    private void await(Block b, int need, CancelToken cancel) throws ReadException {
+        synchronized (this) {
+            while (!b.finished && !(b.partial != null && b.filled >= need) && !closed) {
+                if (cancel.isCancelled()) {
+                    throw new ReadException("cancelled", 409);
+                }
+                try {
+                    wait(50);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new ReadException("cancelled", 409);
+                }
             }
-            try {
-                b.done.get(100, TimeUnit.MILLISECONDS);
-                return;
-            } catch (TimeoutException e) {
-                // keep waiting, checking cancellation
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new ReadException("cancelled", 409);
-            } catch (ExecutionException e) {
-                return;
-            }
+        }
+        if (cancel.isCancelled()) {
+            throw new ReadException("cancelled", 409);
         }
     }
 
@@ -493,6 +659,7 @@ final class StreamBuffer {
             Arrays.fill(b.array, b.arrayOffset, Math.min(b.array.length, b.arrayOffset + b.length), (byte) 0);
         }
         b.array = null;
+        b.partial = null; // never zeroed here: it may be a shared chunk fetch other readers still copy from
     }
 
     private void dropAll() {
@@ -511,6 +678,7 @@ final class StreamBuffer {
         }
         closed = true;
         dropAll();
+        notifyAll();
     }
 
     synchronized long held() {

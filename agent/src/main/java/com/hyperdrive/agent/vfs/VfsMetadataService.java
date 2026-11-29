@@ -25,7 +25,8 @@ import java.util.concurrent.Semaphore;
  *   <li>Entries repeated by the provider while paginating (content changed meanwhile) are kept once,
  *       by provider id.</li>
  * </ul>
- * The agent keeps no snapshot after answering: nothing to release.
+ * The agent keeps no snapshot after answering. Batch 10.6: complete file entries are also handed to
+ * {@link RecentMetadata} (30 s, memory only) so an open right after the listing needn't ask again.
  */
 public final class VfsMetadataService {
 
@@ -39,17 +40,33 @@ public final class VfsMetadataService {
     private final MetadataSource source;
     private final Clock clock;
     private final Semaphore permits = new Semaphore(MAX_CONCURRENT);
+    /** Batch 10.6: what listings returned, for an open right after (null: not kept). */
+    private final RecentMetadata recent;
 
     public VfsMetadataService(MetadataSource source, Clock clock) {
+        this(source, clock, (RecentMetadata) null);
+    }
+
+    VfsMetadataService(MetadataSource source, Clock clock, RecentMetadata recent) {
         this.source = source;
         this.clock = clock;
+        this.recent = recent;
+    }
+
+    /** Agent wiring: shares the recent-metadata store with {@link VfsReadService}. */
+    public VfsMetadataService(MetadataSource source, Clock clock, VfsReadService reads) {
+        this(source, clock, reads.recentMetadata());
     }
 
     public Map<String, Object> accounts(MountRegistry.Mount mount) throws MetadataSource.MetadataException {
         acquire();
         try {
             List<Map<String, Object>> items = new ArrayList<>();
-            for (MetadataSource.Account a : source.accounts(mount)) {
+            List<MetadataSource.Account> accounts = source.accounts(mount);
+            if (recent != null) {
+                recent.accounts(mount.generation(), accounts);
+            }
+            for (MetadataSource.Account a : accounts) {
                 Map<String, Object> item = new LinkedHashMap<>();
                 item.put("id", a.id().toString());
                 item.put("provider", a.provider());
@@ -85,6 +102,9 @@ public final class VfsMetadataService {
                     throw new MetadataSource.MetadataException("timeout", 504);
                 }
                 MetadataSource.Page page = source.files(mount, accountId, directory, continuation, PAGE_SIZE);
+                if (recent != null) {
+                    recent.listed(mount.generation(), accountId, page.items());
+                }
                 for (MetadataSource.Entry e : page.items()) {
                     if (!seen.add(e.id())) {
                         duplicates++;

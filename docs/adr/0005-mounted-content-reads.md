@@ -1,7 +1,9 @@
 # ADR 0005: File content through the mounted drive (agent-owned read handles)
 
 Status: accepted (Batch 9). Builds on ADR 0001 (agent transport), 0002 (token delegation),
-0003 (cache consistency) and 0004 (VFS transport and scoped metadata authorization).
+0003 (cache consistency) and 0004 (VFS transport and scoped metadata authorization). Amended by
+ADR 0007 (Batch 10.6): OpenRead may reuse the same owner-checked backend metadata that this mount's
+listing (or an earlier open) returned within the last 30 s, instead of asking again.
 
 ## Context (verified against the Batch 8 code before this batch)
 

@@ -85,6 +85,13 @@ public final class ProviderReader implements RangeReader {
     @Override
     public Result read(Credential credential, String fileId, long start, long endInclusive, long expectedSize,
             String expectedRevision, CancelToken cancel) throws ReadException {
+        return read(credential, fileId, start, endInclusive, expectedSize, expectedRevision, cancel, null);
+    }
+
+    /** Batch 10.6: {@code progress} (nullable) sees validated bytes as they arrive; see {@link ReadProgress}. */
+    @Override
+    public Result read(Credential credential, String fileId, long start, long endInclusive, long expectedSize,
+            String expectedRevision, CancelToken cancel, ReadProgress progress) throws ReadException {
         int wanted = Math.toIntExact(endInclusive - start + 1);
         ReadException last = null;
         for (int attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
@@ -92,7 +99,8 @@ public final class ProviderReader implements RangeReader {
                 throw new ReadException("cancelled", 409);
             }
             try {
-                return attempt(credential, fileId, start, endInclusive, wanted, expectedSize, expectedRevision, cancel);
+                return attempt(credential, fileId, start, endInclusive, wanted, expectedSize, expectedRevision, cancel,
+                        progress);
             } catch (Retryable r) {
                 last = r.failure;
                 Duration wait = r.failure.retryAfter() != null ? r.failure.retryAfter()
@@ -122,7 +130,7 @@ public final class ProviderReader implements RangeReader {
     }
 
     private Result attempt(Credential credential, String fileId, long start, long end, int wanted, long expectedSize,
-            String expectedRevision, CancelToken cancel) throws ReadException, Retryable {
+            String expectedRevision, CancelToken cancel, ReadProgress progress) throws ReadException, Retryable {
         HttpRequest request = request(credential, fileId, start, end, expectedRevision);
         CompletableFuture<HttpResponse<InputStream>> future = http.sendAsync(request, HttpResponse.BodyHandlers.ofInputStream());
         cancel.attach(future);
@@ -157,8 +165,9 @@ public final class ProviderReader implements RangeReader {
                 throw new ReadException("invalid_provider_response", 502);
             }
             if (status == 206 || status == 200) {
-                Result r = status == 206 ? partial(response, body, credential, start, end, wanted, expectedSize, expectedRevision)
-                        : whole(response, body, credential, start, end, wanted, expectedSize, expectedRevision);
+                Result r = status == 206
+                        ? partial(response, body, credential, start, end, wanted, expectedSize, expectedRevision, progress)
+                        : whole(response, body, credential, start, end, wanted, expectedSize, expectedRevision, progress);
                 long tEnd = System.nanoTime();
                 perf.accept("perf provider-request provider=" + credential.provider + " status=" + status + " bytes=" + wanted
                         + " http=" + response.version() + " headersMs=" + (tHeaders - t0) / 1_000_000 + " bodyMs="
@@ -212,7 +221,8 @@ public final class ProviderReader implements RangeReader {
 
     /** 206: Content-Range must match exactly, the total must be the expected size, the body exact. */
     private Result partial(HttpResponse<InputStream> response, InputStream body, Credential credential, long start,
-            long end, int wanted, long expectedSize, String expectedRevision) throws ReadException, IOException {
+            long end, int wanted, long expectedSize, String expectedRevision, ReadProgress progress)
+            throws ReadException, IOException {
         Matcher m = CONTENT_RANGE.matcher(response.headers().firstValue("Content-Range").orElse(""));
         if (!m.matches()) {
             throw new ReadException("invalid_provider_response", 502);
@@ -227,7 +237,7 @@ public final class ProviderReader implements RangeReader {
             throw new ReadException("invalid_provider_response", 502);
         }
         String revision = checkRevision(response, credential, expectedSize, expectedRevision);
-        byte[] data = readExactly(body, wanted);
+        byte[] data = readExactly(body, wanted, progress); // headers fully validated above
         return new Result(data, wanted, pinned(credential, expectedRevision), revision);
     }
 
@@ -237,7 +247,8 @@ public final class ProviderReader implements RangeReader {
      * 4 MiB bound. Anything else is closed without consuming the body.
      */
     private Result whole(HttpResponse<InputStream> response, InputStream body, Credential credential, long start,
-            long end, int wanted, long expectedSize, String expectedRevision) throws ReadException, IOException {
+            long end, int wanted, long expectedSize, String expectedRevision, ReadProgress progress)
+            throws ReadException, IOException {
         if (start != 0 || end != expectedSize - 1) {
             throw new ReadException("range_not_supported", 502);
         }
@@ -247,7 +258,7 @@ public final class ProviderReader implements RangeReader {
                     : new ReadException("invalid_provider_response", 502);
         }
         String revision = checkRevision(response, credential, expectedSize, expectedRevision);
-        byte[] data = readExactly(body, wanted);
+        byte[] data = readExactly(body, wanted, progress); // headers fully validated above
         return new Result(data, wanted, pinned(credential, expectedRevision), revision);
     }
 
@@ -286,14 +297,26 @@ public final class ProviderReader implements RangeReader {
      * fewer → truncated. Memory is bounded by {@code wanted} (≤ 4 MiB).
      */
     static byte[] readExactly(InputStream in, int wanted) throws ReadException, IOException {
+        return readExactly(in, wanted, null);
+    }
+
+    /** Progress is reported at most every {@link #PROGRESS_STEP} bytes (and when complete). */
+    static final int PROGRESS_STEP = 16 * 1024;
+
+    static byte[] readExactly(InputStream in, int wanted, ReadProgress progress) throws ReadException, IOException {
         byte[] data = new byte[wanted];
         int read = 0;
+        int reported = 0;
         while (read < wanted) {
             int n = in.read(data, read, wanted - read);
             if (n < 0) {
                 throw new ReadException("truncated_response", 502);
             }
             read += n;
+            if (progress != null && (read - reported >= PROGRESS_STEP || read == wanted)) {
+                reported = read;
+                progress.available(data, read);
+            }
         }
         if (in.read() != -1) {
             throw new ReadException("invalid_provider_response", 502);

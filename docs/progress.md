@@ -1,5 +1,35 @@
 # Progress
 
+## Batch 10.6: faster first frame and seek (2026-11-29)
+
+- Goal (from the 10.5 live numbers): cut the open (~1.7–1.9 s, a backend lookup per open, VLC opens
+  2–3×), Dropbox's wait for a whole 4 MiB chunk (~3 s), and Google's late read-ahead. Design:
+  [ADR 0007](adr/0007-faster-open-and-first-bytes.md).
+- Implemented: (1) metadata reuse at open: the backend listing now also returns
+  `providerRevision`/`canDownload`; the agent reuses complete entries of this mount's listings and
+  opens for 30 s (per generation/account/file; dropped on unmount, disconnect, `file_changed`,
+  `not_found`, size mismatch). (2) Early answers: validated bytes are reported as they arrive (after
+  all header checks) and a read is answered as soon as its bytes are there; chunk admission to the
+  encrypted cache unchanged (complete + revision-proven). (3) Read-ahead starts on a read from
+  offset 0 or after one tight continuation, 1 MiB window growing by 2 × consumed bytes up to 16 MiB,
+  split into two parallel requests while small; foreground `too_busy` retried ≤ 2 s.
+- Not implemented: tail prefetch of index-at-end videos (needs the user's approval); Google
+  persistent caching (not recommended, rule kept).
+- Found while measuring and fixed: read-ahead waits while the block being read has > 2 MiB to arrive;
+  a chunk an application started finishes into the encrypted cache after VLC closes the handle
+  (≤ 2 at a time; the next open joins it) — without it the Dropbox seek got slower (9.7 → 10.4 s, fake).
+- Tests: agent 132 → 147 (StreamBufferTest +7, VfsReadServiceTest +3, ChunkCacheTest +5; listing
+  parsing in BackendMetadataClientTest); backend 228 (listing assertion in MetadataGrantTest).
+- Fake provider, same day 10.5 → 10.6 (VLC real frames): Dropbox start 7.1 → 4.7 s, seek 9.7 →
+  6.4 s; Google start 9.2 → 8.0 s, seek 13.2 → 9.7 s.
+- Live, same day, 10.5 → 10.6 (real-frame VLC, cleared cache): Dropbox 7.6 → 3.7 s (seek 9.1 →
+  5.4 s), index-at-end 3.6 → 0.9 s (7.3 → 4.9 s); Google 10.9 → 7.7 s (seek 20.7 → 12.9 s),
+  `final.mp4` 15.7 → 8.4 s (22.2 → 8.8 s). Live SHA-256 check on 10.6: 59/61 (the 2 known Dropbox `hd-empty.bin` test-data failures); stream-bench not re-run.
+- Remaining: Google reopens (~1 s each, VLC opens 5×) need buffer sharing between handles (rule
+  change, needs approval); the drive's providerBytes counter misses fetches cancelled at close after
+  an early answer.
+- Results: see [performance.md](performance.md) "Batch 10.6" and [verification.md](verification.md).
+
 ## Batch 10.5: streaming performance (2026-11-28)
 
 - Measured first (live, both providers; see [performance.md](performance.md)): Google ~1 s per

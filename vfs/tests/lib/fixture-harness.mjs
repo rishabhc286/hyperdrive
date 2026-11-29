@@ -39,8 +39,12 @@ export function checker() {
   return { results, check, failed: () => results.filter((ok) => !ok).length };
 }
 
-/** Stand-in backend. `missing` ids are listed but their metadata route answers 404 (deleted remotely). */
-export async function startBackend(files, { missing = [] } = {}) {
+/**
+ * Stand-in backend. `missing` ids are listed but their metadata route answers 404 (deleted remotely).
+ * `noOpenFields` ids are listed like an older backend (no providerRevision/canDownload), so an open
+ * of them always asks the single-file route (no Batch 10.6 metadata reuse).
+ */
+export async function startBackend(files, { missing = [], noOpenFields = [] } = {}) {
   const grant = `hdm_${randomBytes(32).toString('base64url')}`;
   const requests = [];
   const sockets = new Set();
@@ -58,8 +62,12 @@ export async function startBackend(files, { missing = [] } = {}) {
     }
     const list = /^\/api\/v1\/vfs\/accounts\/([0-9a-f-]{36})\/files$/.exec(url.pathname);
     if (list) {
+      // Like the real backend since Batch 10.6, entries carry providerRevision/canDownload (the agent may
+      // reuse them at open for 30 s). `missing` ids model a file deleted after it was listed: their entries
+      // carry no open fields, so the agent asks the single-file route (and gets 404) as before.
       const items = files.filter((f) => f.account === list[1]).map((f) => ({
-        id: f.id, name: f.name, kind: 'FILE', sizeBytes: f.size, modifiedAt: '2026-11-01T10:00:00Z', directoryLocator: null
+        id: f.id, name: f.name, kind: 'FILE', sizeBytes: f.size, modifiedAt: '2026-11-01T10:00:00Z', directoryLocator: null,
+        ...(missing.includes(f.id) || noOpenFields.includes(f.id) ? {} : { providerRevision: f.rev, canDownload: true })
       }));
       return json(200, { items, continuation: null });
     }

@@ -44,6 +44,10 @@ final class StreamPool {
     final AtomicLong readAheadRequests = new AtomicLong();
     final AtomicLong readAheadBackoffs = new AtomicLong();
     final AtomicLong unbufferedFallbacks = new AtomicLong();
+    /** Batch 10.6: bytes answered while their block was still downloading; foreground too_busy retries. */
+    final AtomicLong bytesAnsweredEarly = new AtomicLong();
+    final AtomicLong foregroundBusyRetries = new AtomicLong();
+    final AtomicLong readAheadDeferrals = new AtomicLong();
 
     StreamPool(Clock clock) {
         this.clock = clock;
@@ -150,6 +154,9 @@ final class StreamPool {
         out.put("readAheadInFlight", aheadInFlight.get());
         out.put("readAheadBackoffs", readAheadBackoffs.get());
         out.put("unbufferedFallbacks", unbufferedFallbacks.get());
+        out.put("bytesAnsweredEarly", bytesAnsweredEarly.get());
+        out.put("foregroundBusyRetries", foregroundBusyRetries.get());
+        out.put("readAheadDeferrals", readAheadDeferrals.get());
         return out;
     }
 }

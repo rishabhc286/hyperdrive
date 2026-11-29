@@ -7,4 +7,10 @@ public interface RangeReader {
 
     ProviderReader.Result read(Credential credential, String fileId, long start, long endInclusive, long expectedSize,
             String expectedRevision, CancelToken cancel) throws ReadException;
+
+    /** Batch 10.6: same read, reporting validated bytes as they arrive (readers without it report nothing early). */
+    default ProviderReader.Result read(Credential credential, String fileId, long start, long endInclusive,
+            long expectedSize, String expectedRevision, CancelToken cancel, ReadProgress progress) throws ReadException {
+        return read(credential, fileId, start, endInclusive, expectedSize, expectedRevision, cancel);
+    }
 }

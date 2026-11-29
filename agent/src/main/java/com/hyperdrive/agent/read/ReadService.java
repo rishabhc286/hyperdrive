@@ -68,6 +68,15 @@ public final class ReadService {
      * context closes, its mount ends or its deadline passes.
      */
     public ReadResult read(ReadRequest request, CancelToken external) throws ReadException {
+        return read(request, external, null);
+    }
+
+    /**
+     * Batch 10.6: same contract; {@code progress} (nullable) sees the result's validated prefix while the
+     * provider response is still arriving (see {@link ReadProgress}). The returned result is unchanged:
+     * the complete range, or a failure. Cache hits and reads spanning two chunks report nothing early.
+     */
+    public ReadResult read(ReadRequest request, CancelToken external, ReadProgress progress) throws ReadException {
         if (request.offset() < 0 || request.length() < 1 || request.length() > MAX_READ_BYTES || request.expectedSize() < 0) {
             throw ReadException.invalid();
         }
@@ -104,7 +113,7 @@ public final class ReadService {
                 String bypass = cache == null ? "cache_disabled"
                         : cache.bypassReason(credential.provider(), request.expectedRevision());
                 ChunkCache.Served served = bypass == null ? cache.read(credential, request.fileId(),
-                        request.expectedRevision(), request.expectedSize(), request.offset(), end + 1, cancel) : null;
+                        request.expectedRevision(), request.expectedSize(), request.offset(), end + 1, cancel, progress) : null;
                 if (bypass == null && served == null) {
                     bypass = "cache_key_unavailable"; // the session ended between the check and the read
                 }
@@ -114,7 +123,7 @@ public final class ReadService {
                 }
                 // Uncached Batch 6 path: exactly the requested range.
                 ProviderReader.Result r = reader.read(credential, request.fileId(), request.offset(), end,
-                        request.expectedSize(), request.expectedRevision(), cancel);
+                        request.expectedSize(), request.expectedRevision(), cancel, progress);
                 if (cache != null) {
                     cache.recordBypass(bypass, r.length(), r.length());
                 }
@@ -126,6 +135,13 @@ public final class ReadService {
             }
         } finally {
             global.release();
+        }
+    }
+
+    /** Batch 10.6: unmount / new mount: cancels chunk fills that no reader waits for any more. */
+    public void cancelOrphanFills() {
+        if (cache != null) {
+            cache.cancelOrphans();
         }
     }
 

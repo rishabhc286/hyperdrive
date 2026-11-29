@@ -385,3 +385,22 @@ Windows users and offline disk access, **not** against software running as the s
   strict field and bound validation in the desktop IPC layer and again in the agent.
 - Abuse limits: bounded memory, bounded read-ahead concurrency, no read-ahead for random access or
   past EOF, account back-off honoring Retry-After, no read-ahead retries.
+
+## Faster open and first bytes (Batch 10.6, ADR 0007)
+
+- **Metadata reuse at open:** the agent keeps the backend's own owner-checked listing values
+  (provider, kind, size, revision, downloadable) for 30 s, in memory, per mount generation and
+  account; no names are kept. Never shared across generations (users), accounts or files; dropped on
+  unmount, new mount, disconnect, and per file on a size mismatch, `file_changed` or `not_found`.
+  The backend listing adds only `providerRevision` and `canDownload` (already returned by the
+  single-file route); no names, hashes, paths or tokens were added.
+- **Early answers:** bytes are answered while a provider response is still arriving only after its
+  headers passed every check (status, exact Content-Range, total size, Dropbox revision proof). The
+  encrypted cache still admits only complete, revision-proven chunks. A response failing later never
+  alters bytes already answered (they were the validated prefix of the pinned version).
+- **Read-ahead:** starts earlier (offset 0 or one tight continuation) with a 1 MiB window that grows
+  with consumption; same concurrency limits, back-off and EOF bound; isolated reads fetch nothing
+  ahead. Tail prefetch was not implemented.
+- **Chunk fills after close:** up to 2 Dropbox chunk fetches an application started may finish into
+  the encrypted cache after their handles closed (same admission, same per-user/account key, purge
+  generation checks unchanged); cancelled on unmount, new mount, disconnect and logout.

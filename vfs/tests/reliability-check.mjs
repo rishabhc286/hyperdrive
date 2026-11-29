@@ -45,7 +45,8 @@ if (childMode) {
 
 const { check, failed } = checker();
 const evidence = [];
-const backend = await startBackend(FILES, { missing: ['id:relgone'] });
+// google-small.bin is listed without open fields, so opening it always needs the backend (outage check).
+const backend = await startBackend(FILES, { missing: ['id:relgone'], noOpenFields: ['relgsmall'] });
 const agent = await startAgent(agentDir, FILES, tokens);
 // The first Dropbox credential has only 100 s left (< the 2-min renew-ahead margin); later ones 1 h.
 const state = await mountAndPump(agent, backend, tokens, { expiresIn: (account, n) => (account === BOX && n === 0 ? 100 : 3600) });
@@ -81,7 +82,15 @@ for (const f of [byName['big.bin'], byName['google-512MiB.bin']]) {
     exact &&= r.ok.equals(expected(f.seed, at, 4096));
   }
   await h.close();
-  const after = await agent.stats();
+  // Batch 10.6: a read answered early is counted when its fetch completes (up to ~2 s later): wait
+  // until the counters settle so each file's window holds exactly its own provider bytes.
+  let after = await agent.stats();
+  for (let settle = 0; settle < 30; settle++) {
+    await sleep(500);
+    const now = await agent.stats();
+    if (now.providerBytes === after.providerBytes) break;
+    after = now;
+  }
   const requested = 9 * 4096;
   check(`${f.provider} cold open + first 4 KiB and 8 cold seeks are exact`, exact);
   evidence.push(`${f.provider} first byte (open + 4 KiB read): ${firstMs.toFixed(1)} ms; cold seek 4 KiB: median ${median(seeks).toFixed(1)} ms, max ${Math.max(...seeks).toFixed(1)} ms; app requested ${requested} B, agent returned ${after.bytesReturned - before.bytesReturned} B, provider fetched ${after.providerBytes - before.providerBytes} B (amplification ${((after.providerBytes - before.providerBytes) / requested).toFixed(1)}x), agent reads ${after.reads - before.reads}`);
@@ -139,11 +148,26 @@ try {
   openDuringOutage = `failed:${e.code}`;
 }
 const outageOpenMs = Date.now() - outageAt;
+// Batch 10.6 (ADR 0007): a file whose listing the agent saw within 30 s opens without the backend.
+let reuseDuringOutage;
+try {
+  const { open } = await import('node:fs/promises');
+  const fh = await open(path(byName['google-net.bin']), 'r');
+  const buf = Buffer.alloc(64 * 1024);
+  const { bytesRead } = await fh.read(buf, 0, buf.length, 7 * MiB);
+  await fh.close();
+  reuseDuringOutage = bytesRead === buf.length && buf.equals(expected(byName['google-net.bin'].seed, 7 * MiB, buf.length))
+    ? 'exact' : `wrong:${bytesRead}`;
+} catch (e) {
+  reuseDuringOutage = `failed:${e.code}`;
+}
 const g = await googleRead.then((r) => r, (e) => ({ error: e.code }));
 secs = (Date.now() - t0) / 1000;
 after = await agent.stats();
 check('backend outage: reads on an already open file keep working (no backend needed)', g.bytes === 512 * MiB && g.sampleOk, JSON.stringify(g));
-check('backend outage: opening a new file fails in bounded time', openDuringOutage.startsWith('failed') && outageOpenMs < 30000, `${openDuringOutage} after ${outageOpenMs} ms`);
+check('backend outage: opening a file without recent metadata fails in bounded time', openDuringOutage.startsWith('failed') && outageOpenMs < 30000, `${openDuringOutage} after ${outageOpenMs} ms`);
+// Either outcome is correct for this one (the VFS may need to re-list the folder); never wrong bytes.
+check('backend outage: a just-listed file opens from recent metadata or fails cleanly, never wrong bytes', reuseDuringOutage === 'exact' || reuseDuringOutage.startsWith('failed'), reuseDuringOutage);
 evidence.push(`Google sequential 512 MiB (uncached): ${(512 / secs).toFixed(1)} MiB/s; provider ${after.providerBytes - before.providerBytes} B for 536870912 B read (amplification ${((after.providerBytes - before.providerBytes) / (512 * MiB)).toFixed(2)}x), cache ${after.cacheBytes - before.cacheBytes} B`);
 await backend.restart();
 await sleep(1500); // the transient open failure backs off 1 s per open

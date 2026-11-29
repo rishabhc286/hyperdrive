@@ -70,6 +70,16 @@ class BackendMetadataClientTest {
         assertThat(page.continuation()).isEqualTo("c2");
         assertThat(requests.getFirst()).isEqualTo("GET /api/v1/vfs/accounts/" + account
                 + "/files?pageSize=200&directory=%2FA+B%26c&continuation=c1 auth=Bearer " + GRANT);
+        assertThat(page.items().get(0).canDownload()).as("older backend: field absent").isNull();
+
+        // Batch 10.6: entries carry the open fields; a non-boolean canDownload is refused.
+        body = "{\"items\":[{\"id\":\"id:1\",\"name\":\"a.txt\",\"kind\":\"FILE\",\"sizeBytes\":5,"
+                + "\"providerRevision\":\"0123456789a\",\"canDownload\":true}]}";
+        MetadataSource.Entry e = client.files(mount(), account, null, null, 200).items().get(0);
+        assertThat(e.providerRevision()).isEqualTo("0123456789a");
+        assertThat(e.canDownload()).isTrue();
+        body = "{\"items\":[{\"id\":\"id:1\",\"name\":\"a\",\"kind\":\"FILE\",\"canDownload\":\"yes\"}]}";
+        assertThatThrownBy(() -> client.files(mount(), account, null, null, 200)).hasMessage("invalid_backend_response");
     }
 
     @Test

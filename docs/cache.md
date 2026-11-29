@@ -291,3 +291,10 @@ rules: Google Drive reads are still never persisted; Dropbox chunks are still ad
 `Dropbox-API-Result` proves the requested revision. Read-ahead fetches go through the same
 admission path, so read-ahead Dropbox chunks may be stored (encrypted) exactly like chunks read by
 an application, and Google read-ahead stays in memory only. Nothing of the buffer touches disk.
+
+Batch 10.6 (ADR 0007): a whole-chunk Dropbox miss may answer the reader from the chunk's validated
+prefix while the rest is still downloading. **Admission is unchanged:** the chunk is encrypted and
+stored only after it is complete and `Dropbox-API-Result` proved the revision; a chunk whose body
+fails after its prefix is never stored. A chunk an application started reading keeps downloading
+after its last reader left (≤ 2 at a time, counter `orphanFills`), so a player's reopen finds it in
+flight or in the cache; unmount, disconnect and logout cancel such fetches.

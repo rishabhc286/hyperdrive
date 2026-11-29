@@ -320,3 +320,9 @@ invisible to the VFS: answers are still exact, ≤ 4 MiB, all-or-nothing, and fa
 same statuses. Buffers are dropped on Close, unmount, logout, disconnect, agent restart and settings
 change; a remote change (`file_changed`) fails the handle and drops its buffer. Measurements:
 [performance.md](performance.md). Design and limits: [ADR 0006](adr/0006-memory-buffer-and-read-ahead.md).
+
+Batch 10.6 ([ADR 0007](adr/0007-faster-open-and-first-bytes.md)): the agent's OpenRead reuses the
+metadata of this mount's listing from the last 30 s (the VFS snapshot lifetime), reads are answered
+as soon as their bytes have arrived (still complete and all-or-nothing towards the VFS), and
+read-ahead starts with the first read of a file from its beginning or after one tight continuation,
+growing from 1 MiB. Nothing changed in the VFS itself.

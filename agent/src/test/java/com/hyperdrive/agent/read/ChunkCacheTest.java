@@ -622,4 +622,256 @@ class ChunkCacheTest {
         }
         return -1;
     }
+
+    // --- Batch 10.6: early prefix of a whole-chunk miss; admission unchanged -----------------------
+
+    /** Wraps FakeSource: reports a validated prefix, then holds the rest until released (or fails it). */
+    static final class ProgressiveSource implements RangeReader {
+        final FakeSource inner = new FakeSource();
+        final int prefix;
+        final CountDownLatch finish = new CountDownLatch(1);
+        volatile ReadException failAfterPrefix;
+
+        ProgressiveSource(int prefix) {
+            this.prefix = prefix;
+        }
+
+        @Override
+        public ProviderReader.Result read(Credential credential, String fileId, long start, long endInclusive,
+                long expectedSize, String expectedRevision, CancelToken cancel) throws ReadException {
+            return read(credential, fileId, start, endInclusive, expectedSize, expectedRevision, cancel, null);
+        }
+
+        @Override
+        public ProviderReader.Result read(Credential credential, String fileId, long start, long endInclusive,
+                long expectedSize, String expectedRevision, CancelToken cancel, ReadProgress progress) throws ReadException {
+            ProviderReader.Result full = inner.read(credential, fileId, start, endInclusive, expectedSize, expectedRevision,
+                    cancel);
+            byte[] arriving = new byte[full.length()];
+            System.arraycopy(full.data(), 0, arriving, 0, Math.min(prefix, full.length()));
+            if (progress != null) {
+                progress.available(arriving, Math.min(prefix, full.length()));
+            }
+            try {
+                while (!finish.await(5, TimeUnit.MILLISECONDS)) {
+                    if (cancel.isCancelled()) {
+                        throw new ReadException("cancelled", 409);
+                    }
+                }
+            } catch (InterruptedException e) {
+                throw new ReadException("cancelled", 409);
+            }
+            if (failAfterPrefix != null) {
+                throw failAfterPrefix;
+            }
+            System.arraycopy(full.data(), 0, arriving, 0, full.length());
+            return new ProviderReader.Result(arriving, full.length(), full.revisionPinned(), full.revision());
+        }
+    }
+
+    @Test
+    void aWholeChunkMissReportsItsValidatedPrefixEarlyAndIsAdmittedOnlyWhenComplete() throws Exception {
+        ProgressiveSource src = new ProgressiveSource(100_000);
+        byte[] f = file(2 * C, 41);
+        src.inner.content.put("id:p@" + REV1, f);
+        ChunkCache c = new ChunkCache(temp.resolve("cache-p"), src, m -> { });
+        c.startSession(user, key, false);
+        try {
+            CountDownLatch early = new CountDownLatch(1);
+            java.util.concurrent.atomic.AtomicReference<byte[]> seen = new java.util.concurrent.atomic.AtomicReference<>();
+            CompletableFuture<ChunkCache.Served> served = CompletableFuture.supplyAsync(() -> {
+                try {
+                    return c.read(box, "id:p", REV1, f.length, 0, C, new CancelToken(), (data, n) -> {
+                        seen.set(Arrays.copyOf(data, n));
+                        early.countDown();
+                    });
+                } catch (ReadException e) {
+                    throw new RuntimeException(e);
+                }
+            });
+            assertThat(early.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(seen.get()).isEqualTo(Arrays.copyOf(f, 100_000));
+            assertThat(served.isDone()).isFalse();
+            assertThat(c.status().store().entries()).as("nothing admitted before the whole chunk").isZero();
+            src.finish.countDown();
+            assertThat(served.get(5, TimeUnit.SECONDS).data()).isEqualTo(Arrays.copyOf(f, C));
+            assertThat(c.status().store().entries()).isEqualTo(1);
+
+            // A partial-chunk read or a hit never reports early (nothing to gain, and never other bytes).
+            java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+            c.read(box, "id:p", REV1, f.length, 10, 100, new CancelToken(), (d, n) -> calls.incrementAndGet());
+            c.read(box, "id:p", REV1, f.length, 0, C, new CancelToken(), (d, n) -> calls.incrementAndGet());
+            assertThat(calls.get()).isZero();
+        } finally {
+            c.shutdown();
+        }
+    }
+
+    @Test
+    void aChunkFailingAfterItsPrefixIsNeverAdmittedAndFailsTheRead() throws Exception {
+        ProgressiveSource src = new ProgressiveSource(50_000);
+        byte[] f = file(C, 42);
+        src.inner.content.put("id:q@" + REV1, f);
+        src.failAfterPrefix = new ReadException("truncated_response", 502);
+        src.finish.countDown();
+        ChunkCache c = new ChunkCache(temp.resolve("cache-q"), src, m -> { });
+        c.startSession(user, key, false);
+        try {
+            java.util.concurrent.atomic.AtomicInteger reported = new java.util.concurrent.atomic.AtomicInteger();
+            assertThatThrownBy(() -> c.read(box, "id:q", REV1, f.length, 0, C, new CancelToken(),
+                    (d, n) -> reported.set(n))).extracting(e -> ((ReadException) e).code()).isEqualTo("truncated_response");
+            assertThat(reported.get()).isEqualTo(50_000);
+            assertThat(c.status().store().entries()).isZero();
+            assertThat(cacheFilesUnder(temp.resolve("cache-q"))).isEmpty();
+        } finally {
+            c.shutdown();
+        }
+    }
+
+    private static List<Path> cacheFilesUnder(Path root) throws Exception {
+        if (!Files.exists(root)) {
+            return List.of();
+        }
+        try (Stream<Path> s = Files.walk(root)) {
+            return s.filter(Files::isRegularFile).filter(p -> p.toString().endsWith(".hdc")).toList();
+        }
+    }
+
+    @Test
+    void readExactlyReportsProgressOnlyForBytesItReceived() throws Exception {
+        byte[] body = file(100_000, 43);
+        List<Integer> seen = new CopyOnWriteArrayList<>();
+        java.io.InputStream slow = new java.io.ByteArrayInputStream(body) {
+            @Override
+            public synchronized int read(byte[] b, int off, int len) {
+                return super.read(b, off, Math.min(len, 7_000)); // a network delivers in pieces
+            }
+        };
+        byte[] got = ProviderReader.readExactly(slow, body.length, (data, n) -> {
+            seen.add(n);
+            assertThat(Arrays.copyOf(data, n)).isEqualTo(Arrays.copyOf(body, n));
+        });
+        assertThat(got).isEqualTo(body);
+        assertThat(seen).isSorted().last().isEqualTo(body.length);
+        assertThat(seen.get(0)).isGreaterThanOrEqualTo(ProviderReader.PROGRESS_STEP);
+        java.io.InputStream shortBody = new java.io.ByteArrayInputStream(Arrays.copyOf(body, 40_000));
+        assertThatThrownBy(() -> ProviderReader.readExactly(shortBody, body.length, (d, n) -> { }))
+                .extracting(e -> ((ReadException) e).code()).isEqualTo("truncated_response");
+    }
+
+    /** An application reader (finishForCache) whose progress is captured. */
+    static ReadProgress appReader(java.util.concurrent.atomic.AtomicInteger seen) {
+        return new ReadProgress() {
+            @Override
+            public void available(byte[] data, int available) {
+                seen.set(available);
+            }
+
+            @Override
+            public boolean finishForCache() {
+                return true;
+            }
+        };
+    }
+
+    @Test
+    void aStreamingChunkAnApplicationReadFinishesIntoTheCacheAfterItsReaderLeftAndANewReaderJoinsIt() throws Exception {
+        ProgressiveSource src = new ProgressiveSource(100_000);
+        byte[] f = file(C, 44);
+        src.inner.content.put("id:o@" + REV1, f);
+        ChunkCache c = new ChunkCache(temp.resolve("cache-o"), src, m -> { });
+        c.startSession(user, key, false);
+        try {
+            // Reader 1 gets the prefix, then leaves (its handle closed): the fetch keeps going.
+            java.util.concurrent.atomic.AtomicInteger seen1 = new java.util.concurrent.atomic.AtomicInteger();
+            CancelToken t1 = new CancelToken();
+            CompletableFuture<Object> r1 = CompletableFuture.supplyAsync(() -> {
+                try {
+                    return c.read(box, "id:o", REV1, f.length, 0, C, t1, appReader(seen1));
+                } catch (ReadException e) {
+                    return e;
+                }
+            });
+            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (seen1.get() == 0 && System.nanoTime() < until) {
+                Thread.sleep(5);
+            }
+            t1.cancel();
+            assertThat(r1.get(5, TimeUnit.SECONDS)).isInstanceOf(ReadException.class);
+            assertThat(c.status().counters()).containsEntry("orphanFills", 1L);
+
+            // Reader 2 (the next open) joins the running fetch: its prefix at once, no new provider request.
+            java.util.concurrent.atomic.AtomicInteger seen2 = new java.util.concurrent.atomic.AtomicInteger();
+            CompletableFuture<ChunkCache.Served> r2 = CompletableFuture.supplyAsync(() -> {
+                try {
+                    return c.read(box, "id:o", REV1, f.length, 0, C, new CancelToken(), appReader(seen2));
+                } catch (ReadException e) {
+                    throw new RuntimeException(e);
+                }
+            });
+            until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (seen2.get() == 0 && System.nanoTime() < until) {
+                Thread.sleep(5);
+            }
+            assertThat(seen2.get()).isEqualTo(100_000);
+            src.finish.countDown();
+            assertThat(r2.get(5, TimeUnit.SECONDS).data()).isEqualTo(f);
+            assertThat(src.inner.calls).hasSize(1);
+            assertThat(c.status().store().entries()).as("admitted under the unchanged rules").isEqualTo(1);
+        } finally {
+            c.shutdown();
+        }
+    }
+
+    @Test
+    void readAheadOrAnUnmountNeverLeavesAnOrphanFillRunning() throws Exception {
+        ProgressiveSource src = new ProgressiveSource(100_000);
+        byte[] f = file(2 * C, 45);
+        src.inner.content.put("id:r@" + REV1, f);
+        ChunkCache c = new ChunkCache(temp.resolve("cache-r"), src, m -> { });
+        c.startSession(user, key, false);
+        try {
+            // Read-ahead (finishForCache false) that is cancelled stops at once.
+            java.util.concurrent.atomic.AtomicInteger seen = new java.util.concurrent.atomic.AtomicInteger();
+            CancelToken t = new CancelToken();
+            CompletableFuture<Object> ahead = CompletableFuture.supplyAsync(() -> {
+                try {
+                    return c.read(box, "id:r", REV1, f.length, 0, C, t, (d, n) -> seen.set(n));
+                } catch (ReadException e) {
+                    return e;
+                }
+            });
+            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (seen.get() == 0 && System.nanoTime() < until) {
+                Thread.sleep(5);
+            }
+            t.cancel();
+            assertThat(ahead.get(5, TimeUnit.SECONDS)).isInstanceOf(ReadException.class);
+            assertThat(c.status().counters()).containsEntry("orphanFills", 0L);
+
+            // An application's orphan fill is cancelled by unmount (cancelOrphans): nothing admitted.
+            java.util.concurrent.atomic.AtomicInteger seen2 = new java.util.concurrent.atomic.AtomicInteger();
+            CancelToken t2 = new CancelToken();
+            CompletableFuture<Object> app = CompletableFuture.supplyAsync(() -> {
+                try {
+                    return c.read(box, "id:r", REV1, f.length, C, 2L * C, t2, appReader(seen2));
+                } catch (ReadException e) {
+                    return e;
+                }
+            });
+            until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (seen2.get() == 0 && System.nanoTime() < until) {
+                Thread.sleep(5);
+            }
+            t2.cancel();
+            app.get(5, TimeUnit.SECONDS);
+            assertThat(c.status().counters()).containsEntry("orphanFills", 1L);
+            c.cancelOrphans();
+            src.finish.countDown();
+            Thread.sleep(200);
+            assertThat(c.status().store().entries()).isZero();
+        } finally {
+            c.shutdown();
+        }
+    }
 }

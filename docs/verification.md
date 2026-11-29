@@ -280,3 +280,18 @@ pane, drag-out), and the 7-day Testing-mode reconnect.
 | Memory limits, no leaks after close/unmount/revoke, cancellation, seek-away, `file_changed`, single renewal, 429/403/5xx back-off | **Passed with mocks only** (unit tests) and **Passed with fixture only** (stream-fixture-bench) |
 | 429 + Retry-After from a real provider | **Not executed** (no rate limit was hit live) |
 | Logout / disconnect / agent restart during read-ahead, live | **Not executed live** (unit + fixture only) |
+
+## Batch 10.6 faster open and first bytes (2026-11-29)
+
+| Check | Result |
+| --- | --- |
+| Metadata reuse: same checks, per generation/account, expiry, forget on file_changed/not_found, disconnect, old backend fallback | **Passed with mocks only** (VfsReadServiceTest +3) |
+| Backend listing carries providerRevision/canDownload, no personal fields | **Passed with mocks only** (MetadataGrantTest, Testcontainers PostgreSQL) |
+| Early answers: prefix only after header validation, never partial towards the VFS, failure after prefix never stored, close/cancel | **Passed with mocks only** (StreamBufferTest +7, ChunkCacheTest +5) |
+| Started chunk finishes into the cache after its readers left; read-ahead never does; unmount cancels | **Passed with mocks only** (ChunkCacheTest) |
+| Real WinFsp mount, fixture provider: fixture 24/24, agent 13/13, content 44/44 (old-backend path), app-compat 22/22, reliability 21/21, stream bench 19/19, VLC real-frame 8/8 | **Passed with fixture only** |
+| Backend outage: a just-listed file opens from recent metadata (exact bytes); a file without recent metadata fails in bounded time | **Passed with fixture only** |
+| Live VLC real-frame start/seek, both providers, 3 videos, 10.6 vs frozen 10.5 the same day (numbers in performance.md) | **Passed live** (every case faster; full-speed playback; 0 VLC errors) |
+| Live paced reader with 10.6 | **Passed live** (Big Buck Bunny 0 stalls on both providers) |
+| Live SHA-256 integrity of HD-Test files with 10.6 (`live-drive-check.mjs`): 61 checks, 25 SHA-256 checks exact, Dropbox chunks admitted only with revision proof, Google 0 cache files | **Passed live** (59/61; the 2 failures are the known missing Dropbox `hd-empty.bin` test file) |
+| Live `stream-bench.mjs` (open time, first byte) with 10.6 | **Not executed** in this batch |

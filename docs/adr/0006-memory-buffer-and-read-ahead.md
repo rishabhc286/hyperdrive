@@ -1,7 +1,9 @@
 # ADR 0006: Memory-only read buffer and bounded sequential read-ahead for mounted reads
 
 Status: accepted (Batch 10.5). Amends ADR 0005 (mounted content reads) and the "no prefetching"
-rule. The persistent cache rules of ADR 0003 are unchanged.
+rule. The persistent cache rules of ADR 0003 are unchanged. Amended by ADR 0007 (Batch 10.6): reads
+are answered from bytes as they arrive, and read-ahead starts on a read from offset 0 or after one
+tight continuation with a 1 MiB window that grows with consumption (section B below is the 10.5 rule).
 
 ## Context (measured, see [performance.md](../performance.md))
 

@@ -97,6 +97,7 @@ public final class VfsReadService {
             closeStream();
         }
 
+
         synchronized StreamBuffer stream(java.util.function.Supplier<StreamBuffer> create) {
             if (stream == null && !closed) {
                 stream = create.get();
@@ -121,6 +122,8 @@ public final class VfsReadService {
     private final ReadService reads;
     private final CredentialBroker broker;
     private final MetadataSource metadata;
+    /** Batch 10.6: metadata a listing or an earlier open just returned (30 s, per mount generation). */
+    private final RecentMetadata recent;
     private final Clock clock;
     private final Map<String, Context> contexts = new ConcurrentHashMap<>();
     private final ScheduledExecutorService deadlines = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -153,6 +156,11 @@ public final class VfsReadService {
         this.broker = broker;
         this.metadata = metadata;
         this.clock = clock;
+        this.recent = new RecentMetadata(clock);
+    }
+
+    RecentMetadata recentMetadata() {
+        return recent;
     }
 
     /** OpenRead: validates against the backend and pins size, provider and (Dropbox) revision. */
@@ -163,12 +171,22 @@ public final class VfsReadService {
                     || !(DRIVE_ID.matcher(fileId).matches() || DROPBOX_ID.matcher(fileId).matches())) {
                 throw new ReadException("invalid_request", 400);
             }
-            MetadataSource.FileMeta meta;
-            try {
-                meta = metadata.file(mount, accountId, fileId);
-            } catch (MetadataSource.MetadataException e) {
-                throw fromMetadata(e);
+            long t0 = System.nanoTime();
+            // Batch 10.6: reuse what this mount's own listing (or an earlier open) returned moments ago;
+            // otherwise ask the backend as before. Every check below applies to both alike.
+            MetadataSource.FileMeta meta = recent.get(mount.generation(), accountId, fileId);
+            boolean reused = meta != null;
+            if (meta == null) {
+                try {
+                    meta = metadata.file(mount, accountId, fileId);
+                } catch (MetadataSource.MetadataException e) {
+                    throw fromMetadata(e);
+                }
+                recent.lookups.incrementAndGet();
+                recent.fetched(mount.generation(), accountId, meta);
             }
+            perf.accept("perf mounted-open metadata=" + (reused ? "recent" : "backend") + " metadataMs="
+                    + (System.nanoTime() - t0) / 1_000_000);
             CredentialRegistry.Provider provider = CredentialRegistry.Provider.valueOf(meta.provider());
             boolean dropbox = provider == CredentialRegistry.Provider.DROPBOX;
             if (!meta.id().equals(fileId) || !(dropbox ? DROPBOX_ID : DRIVE_ID).matcher(fileId).matches()) {
@@ -186,6 +204,7 @@ public final class VfsReadService {
             }
             if (meta.sizeBytes() != expectedSize) {
                 // Windows already shows the listing's size; serving another one would mix versions.
+                recent.forget(mount.generation(), accountId, fileId);
                 throw new ReadException("file_changed", 409);
             }
             String handle;
@@ -238,10 +257,27 @@ public final class VfsReadService {
                 long t0 = System.nanoTime();
                 ReadService.ReadResult result;
                 long fromBuffer = 0;
+                long early = 0;
                 if (pool.settings().enabled()) {
                     StreamBuffer sb = context.stream(() -> new StreamBuffer(pool, context.accountId, context.size,
                             context.provider == CredentialRegistry.Provider.DROPBOX ? DROPBOX_UNIT : GOOGLE_UNIT,
-                            (off, len, token) -> readWithRenewal(mount, context, off, len, token, new AtomicBoolean())));
+                            new StreamBuffer.Fetcher() {
+                                @Override
+                                public ReadService.ReadResult fetch(long off, int len, CancelToken token) throws ReadException {
+                                    return fetch(off, len, token, null);
+                                }
+
+                                @Override
+                                public ReadService.ReadResult fetch(long off, int len, CancelToken token,
+                                        com.hyperdrive.agent.read.ReadProgress progress) throws ReadException {
+                                    return readWithRenewal(mount, context, off, len, token, new AtomicBoolean(), progress);
+                                }
+                            },
+                            (lateProvider, lateCache) -> {
+                                // An early answer's fetch finished afterwards: count its bytes now (10.6).
+                                providerBytes.addAndGet(lateProvider);
+                                cacheBytes.addAndGet(lateCache);
+                            }));
                     if (sb == null) {
                         throw new ReadException("cancelled", 409);
                     }
@@ -255,16 +291,17 @@ public final class VfsReadService {
                         throw e;
                     }
                     fromBuffer = served.bufferBytes();
+                    early = served.earlyBytes();
                     boolean pinned = context.provider == CredentialRegistry.Provider.DROPBOX && context.revision != null;
                     result = new ReadService.ReadResult(served.data(), served.length(), offset, served.eof(), pinned,
                             context.revision, com.hyperdrive.agent.read.ChunkCache.Outcome.NONE, null, null,
                             served.providerBytes(), served.cacheBytes());
                 } else {
-                    result = readWithRenewal(mount, context, offset, length, cancel, timedOut);
+                    result = readWithRenewal(mount, context, offset, length, cancel, timedOut, null);
                 }
                 perf.accept("perf mounted-read provider=" + context.provider + " offset=" + offset + " requested=" + length
                         + " returned=" + result.length() + " providerBytes=" + result.providerBytes() + " cacheBytes="
-                        + result.cacheBytes() + " bufferBytes=" + fromBuffer + " totalMs=" + (System.nanoTime() - t0) / 1_000_000);
+                        + result.cacheBytes() + " bufferBytes=" + fromBuffer + " earlyBytes=" + early + " totalMs=" + (System.nanoTime() - t0) / 1_000_000);
                 if (context.closed || mount.generation() != context.generation) {
                     throw new ReadException("cancelled", 409); // closed while reading: no bytes after close
                 }
@@ -278,13 +315,25 @@ public final class VfsReadService {
                 context.inFlight.remove(cancel);
             }
         } catch (ReadException e) {
+            if ("file_changed".equals(e.code()) || "not_found".equals(e.code())) {
+                // Another version (or the pinned revision is gone): the next open asks the backend again.
+                forgetMetadata(mount, handle);
+            }
             count(e.code());
             throw e;
         }
     }
 
+    /** A read saw another version: the next open must ask the backend again. */
+    private void forgetMetadata(MountRegistry.Mount mount, String handle) {
+        Context c = handle == null || !HANDLE.matcher(handle).matches() ? null : contexts.get(hash(handle));
+        if (c != null) {
+            recent.forget(c.generation, c.accountId, c.fileId);
+        }
+    }
+
     private ReadService.ReadResult readWithRenewal(MountRegistry.Mount mount, Context context, long offset, long length,
-            CancelToken cancel, AtomicBoolean timedOut) throws ReadException {
+            CancelToken cancel, AtomicBoolean timedOut, com.hyperdrive.agent.read.ReadProgress progress) throws ReadException {
         Instant started = clock.instant();
         for (int attempt = 0; ; attempt++) {
             String credential = null;
@@ -293,7 +342,7 @@ public final class VfsReadService {
                 credential = broker.credentialFor(context.generation, context.accountId, context.provider,
                         left.compareTo(renewalWait) < 0 ? left : renewalWait, cancel);
                 return reads.read(new ReadService.ReadRequest(credential, context.fileId, offset, length, context.size,
-                        context.revision), cancel);
+                        context.revision), cancel, progress);
             } catch (ReadException e) {
                 if (cancel.isCancelled()) {
                     throw timedOut.get() ? new ReadException("timeout", 504) : new ReadException("cancelled", 409);
@@ -330,6 +379,7 @@ public final class VfsReadService {
 
     /** Unmount in progress: cancel every in-flight read of this mount (contexts stay until close). */
     public int cancelInFlight(MountRegistry.Mount mount) {
+        reads.cancelOrphanFills(); // Batch 10.6: chunk fills nobody waits for end with the mount
         int n = 0;
         for (Context c : contexts.values()) {
             if (c.generation == mount.generation()) {
@@ -342,6 +392,8 @@ public final class VfsReadService {
 
     /** Unmount, new mount, logout or agent exit: every context ends. */
     public synchronized int dropAll() {
+        recent.clear();
+        reads.cancelOrphanFills();
         int n = contexts.size();
         contexts.values().forEach(Context::end);
         contexts.clear();
@@ -351,6 +403,8 @@ public final class VfsReadService {
     /** Disconnect: that account's contexts end. */
     public synchronized int dropAccount(UUID accountId) {
         pool.forget(accountId);
+        recent.forgetAccount(accountId);
+        reads.cancelOrphanFills();
         int n = 0;
         for (Map.Entry<String, Context> e : contexts.entrySet()) {
             if (e.getValue().accountId.equals(accountId)) {
@@ -406,6 +460,10 @@ public final class VfsReadService {
         renewals.put("lastFailure", broker.lastFailure());
         out.put("renewals", renewals);
         out.put("streaming", pool.stats());
+        Map<String, Object> openMetadata = new LinkedHashMap<>();
+        openMetadata.put("reused", recent.reused.get());
+        openMetadata.put("backendLookups", recent.lookups.get());
+        out.put("openMetadata", openMetadata);
         return out;
     }
 

@@ -177,3 +177,84 @@ VLC's exact recorded read sequence (2,587 reads) replayed byte-exact (`replay-ch
 - Dropbox: a cold read waits for the whole 4 MiB chunk (~0.9 s + ~2.2 s) before answering.
 - Read-ahead starts only after two sequential reads; the first window after open/seek is cold.
 - Bandwidth: ~1.85 MiB/s caps any first play; per-request provider latency ~1 s caps every seek.
+
+## Batch 10.6: faster open and first bytes (ADR 0007), 2026-11-29
+
+### Fake provider, same day, 10.5 agent vs 10.6 agent (NOT live)
+
+`vlc-seek-check.mjs` with the fixture provider modelled on the live line (1000 ms before the first
+byte of every response, 1.9 MiB/s per response), Big Buck Bunny (index at start), real-frame VLC,
+streaming on, cold. "Before" = the frozen Batch 10.5 agent (commit bfa31ec) built in a worktree;
+runs alternated. Spread over 2–3 runs per build was ≤ 0.1 s.
+
+| First real frame | 10.5 | 10.6 |
+| --- | --- | --- |
+| Dropbox from the start | 7.03–7.13 s | **4.72–4.82 s** |
+| Dropbox after a seek to 298 s | 9.74–9.76 s | **6.32–6.43 s** |
+| Google from the start | 9.24 s | **8.04 s** |
+| Google after a seek to 298 s | 13.16 s | **9.74 s** |
+
+`stream-fixture-bench.mjs` (same fake line), streaming on: Dropbox scattered 4 KiB reads median
+3110 → **2050 ms** (answered at the first bytes instead of after the 4 MiB chunk); Google 1264 →
+**1004 ms**; sequential 24 MiB in 64 KiB reads: Dropbox 1.87 → 1.87–2.14 MiB/s, Google 2.18 →
+2.06 MiB/s (12 instead of 9 provider requests: the small first window is split). All byte-exact.
+
+Cold-seek traffic (`reliability-check.mjs`, fixture, 9 × 4 KiB, counters settled): Dropbox 9 chunks
+both builds (the counter shows 8 for 10.6, see limitation below), Google 9 blocks (+ ≤ 1 MiB
+read-ahead after the read at offset 0, not in that counter).
+
+### Found while measuring (fixed before any live use)
+
+1. Starting read-ahead on the first read put a second 4 MiB Dropbox request next to the one being
+   read (on the live line connections share ~1.85 MiB/s). Read-ahead now waits while the block being
+   read has > 2 MiB left to arrive.
+2. **Seek regression 9.7 → 10.4 s (Dropbox, fake):** VLC opens and closes the file 5× before the first
+   frame after a seek. With early answers each close cancelled the 4 MiB chunk it had started, so
+   every reopen paid a new ~1 s provider wait and the chunk never reached the cache. A first fix kept
+   each closed handle's read open; it held the account's 4 read slots and VLC failed with
+   `too_busy` (no picture at all, fake). Final design: the shared chunk fetch itself finishes into the
+   cache when an application started it (≤ 2 at a time, no read slot held) and the next reader joins
+   it: seek 6.3–6.4 s, no `too_busy`.
+3. The reliability check snapshotted counters while early-answered fetches were still finishing
+   (counted late), which showed Google 13.1 MB for 9 seeks; with settled counters 3.7 MB vs 4.7 MB in
+   10.5. The check now waits for the counters to settle.
+
+### Where the remaining time goes (fake-provider timelines)
+
+- **Google reopens:** VLC opens the file 5× while starting; each new handle has an empty memory
+  buffer and Google has no persistent cache, so each reopen's read at offset 0 waits ~1 s again
+  (≈ 5 of Google's 8 s). Sharing memory buffers between handles of the same file would remove most
+  of it but changes ADR 0006's "one buffer per handle" rule: **needs the user's approval**.
+- One provider wait (~1 s) per cold position is unavoidable; the index-at-end tail costs one more
+  (tail prefetch not approved, not implemented).
+
+### Live, same day: 10.5 agent vs 10.6 agent (2026-11-29)
+
+Real Google Drive and Dropbox, the real desktop app, backend and H: mount; `video-bench.mjs`
+(real-frame VLC + paced reader). Each round: Settings → Clear cache → Unmount → Mount, then the
+bench. 10.6 ran first; 10.5 ran ~25 min later with the same app, its agent swapped for the frozen
+10.5 jar via `HYPERDRIVE_AGENT_JAR` (confirmed from the agent process command line). One run per
+build. As in Batch 10.5, the bench reads each file's header and runs the paced reader before VLC,
+so Dropbox "from start" is partly warm (encrypted cache) in both rounds; `final.mp4` especially.
+
+| VLC first real frame (live) | 10.5 | 10.6 |
+| --- | --- | --- |
+| Dropbox Big Buck Bunny, index at start: start / after seek | 7.6 s / 9.1 s | **3.7 s / 5.4 s** |
+| Dropbox Big Buck Bunny, index at end | 3.6 s / 7.3 s | **0.9 s / 4.9 s** |
+| Dropbox `final.mp4` | 3.5 s / 5.1 s | **0.7 s / 0.7 s** |
+| Google Big Buck Bunny, index at start | 10.9 s / 20.7 s | **7.7 s / 12.9 s** |
+| Google Big Buck Bunny, index at end | 13.8 s / 17.6 s | **11.8 s / 12.1 s** |
+| Google `final.mp4` | 15.7 s / 22.2 s | **8.4 s / 8.8 s** |
+
+| Live playback | 10.5 | 10.6 |
+| --- | --- | --- |
+| Frames per 30 s after the first frame (120 = full speed) | Dropbox 119–120, Google 111–120 | Dropbox 119–120, Google 119–120 |
+| Paced reader, Big Buck Bunny 120 s | Dropbox 1 stall (7.5 s), Google 1 (0.8 s) | **0 stalls both** |
+| Paced reader, `final.mp4` (1.93 MiB/s > line rate) | Dropbox 1 stall (10.9 s), Google 5 (23.7 s) | Dropbox 9 (5.5 s), Google 8 (4.2 s) |
+| VLC errors | 0 | 0 |
+
+Against the user's goal (Dropbox ~5 s → 1–2 s): Dropbox first frames are now 0.7–3.7 s (partly warm),
+5 s after a seek into cold data; Google 7.7–11.8 s (≈ 12–13 s after a seek), still dominated by one
+~1 s provider wait per VLC reopen (see above). `stream-bench.mjs` (open time, first byte) was not
+re-run live in this batch. Integrity with 10.6 (`live-drive-check.mjs`): all HD-Test SHA-256 exact on both
+providers, Dropbox admission revision-proven, Google 0 cache files (59/61, the 2 known `hd-empty.bin` items).

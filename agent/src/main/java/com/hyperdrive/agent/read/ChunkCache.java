@@ -31,6 +31,8 @@ public final class ChunkCache {
 
     public static final int CHUNK_SIZE = 4 * 1024 * 1024;
     static final int MAX_CHUNK_FETCHES = 4;
+    /** Batch 10.6: at most this many chunk fetches keep running for the cache with no reader waiting. */
+    static final int MAX_ORPHAN_FILLS = 2;
     private static final long WAIT_LIMIT_MINUTES = 5;
 
     public enum Outcome { HIT, MISS, PARTIAL, BYPASS, NONE }
@@ -60,6 +62,8 @@ public final class ChunkCache {
     private final RangeReader reader;
     private final ExecutorService pool;
     private final Map<String, SharedFetch> inflight = new ConcurrentHashMap<>();
+    private final java.util.Set<SharedFetch> orphans = ConcurrentHashMap.newKeySet();
+    private final AtomicLong orphanFills = new AtomicLong();
     private volatile Session session;
 
     private final AtomicLong hits = new AtomicLong();
@@ -141,6 +145,14 @@ public final class ChunkCache {
         pool.shutdownNow();
     }
 
+    /** Batch 10.6: unmount / new mount: chunk fills nobody waits for are cancelled. */
+    public void cancelOrphans() {
+        for (SharedFetch f : orphans) {
+            f.cancelOrphan();
+            orphans.remove(f);
+        }
+    }
+
     // --- Eligibility ---------------------------------------------------------------------------
 
     /** Null when the read may use the cache, else the bypass reason. */
@@ -175,6 +187,16 @@ public final class ChunkCache {
      */
     Served read(Credential credential, String fileId, String revision, long size, long offset, long endExclusive,
             CancelToken waiterCancel) throws ReadException {
+        return read(credential, fileId, revision, size, offset, endExclusive, waiterCancel, null);
+    }
+
+    /**
+     * Batch 10.6: a read of exactly one whole chunk that misses passes {@code progress} on to the shared
+     * fetch, so its caller can answer from the validated prefix while the chunk is still arriving.
+     * Admission is unchanged: only the complete chunk with its revision proof is stored.
+     */
+    Served read(Credential credential, String fileId, String revision, long size, long offset, long endExclusive,
+            CancelToken waiterCancel, ReadProgress progress) throws ReadException {
         Session s = session;
         if (s == null) {
             return null;
@@ -198,8 +220,9 @@ public final class ChunkCache {
                     parts.add(new ChunkData(hit, true, null, false));
                     continue;
                 }
+                boolean wholeChunk = first == last && offset == chunkStart && endExclusive == chunkStart + chunkLength;
                 parts.add(join(s, accountTag, name, tag, credential, fileId, revision, size, chunkStart, chunkLength,
-                        waiterCancel));
+                        waiterCancel, wholeChunk ? progress : null));
             }
             // Phase 2: wait for this read's fetches.
             List<ChunkData> chunks = new ArrayList<>();
@@ -278,10 +301,15 @@ public final class ChunkCache {
     private final class Waiter {
         final SharedFetch fetch;
         final CompletableFuture<ChunkData> mine = new CompletableFuture<>();
+        final ReadProgress progress;
         private boolean left;
 
-        Waiter(SharedFetch fetch, CancelToken cancel) {
+        Waiter(SharedFetch fetch, CancelToken cancel, ReadProgress progress) {
             this.fetch = fetch;
+            this.progress = progress;
+            if (progress != null) {
+                fetch.listen(progress);
+            }
             fetch.result.whenComplete((v, e) -> {
                 if (e != null) {
                     mine.completeExceptionally(e);
@@ -309,13 +337,16 @@ public final class ChunkCache {
         synchronized void leave() {
             if (!left) {
                 left = true;
+                if (progress != null) {
+                    fetch.unlisten(progress);
+                }
                 fetch.leave();
             }
         }
     }
 
     private Waiter join(Session s, String accountTag, String name, byte[] tag, Credential credential, String fileId,
-            String revision, long size, long chunkStart, int chunkLength, CancelToken waiterCancel) {
+            String revision, long size, long chunkStart, int chunkLength, CancelToken waiterCancel, ReadProgress progress) {
         String key = s.userTag + "/" + name;
         while (true) {
             SharedFetch created = new SharedFetch(key, s, accountTag, name, tag, credential, fileId, revision, size,
@@ -324,11 +355,12 @@ public final class ChunkCache {
             if (fetch == null) {
                 fetch = created;
                 fetch.enter();
+                Waiter w = new Waiter(fetch, waiterCancel, progress); // listening before the fetch starts
                 pool.execute(fetch);
-                return new Waiter(fetch, waiterCancel);
+                return w;
             }
             if (fetch.enter()) {
-                return new Waiter(fetch, waiterCancel);
+                return new Waiter(fetch, waiterCancel, progress);
             }
             inflight.remove(key, fetch); // abandoned by all of its waiters; start a fresh one
         }
@@ -353,6 +385,39 @@ public final class ChunkCache {
         final java.util.concurrent.atomic.AtomicBoolean attributed = new java.util.concurrent.atomic.AtomicBoolean();
         private int waiters;
         private boolean abandoned;
+        /** Batch 10.6: whole-chunk readers that want the validated prefix early (guarded by itself). */
+        private final List<ReadProgress> listeners = new ArrayList<>();
+        private byte[] lastData;
+        private int lastAvailable;
+        private volatile boolean keepForCache;
+
+        void listen(ReadProgress p) {
+            if (p.finishForCache()) {
+                keepForCache = true;
+            }
+            synchronized (listeners) {
+                listeners.add(p);
+                if (lastData != null) {
+                    p.available(lastData, lastAvailable); // joined mid-transfer: catch up at once
+                }
+            }
+        }
+
+        void unlisten(ReadProgress p) {
+            synchronized (listeners) {
+                listeners.remove(p);
+            }
+        }
+
+        private void progress(byte[] data, int available) {
+            synchronized (listeners) {
+                lastData = data;
+                lastAvailable = available;
+                for (ReadProgress p : listeners) {
+                    p.available(data, available);
+                }
+            }
+        }
 
         SharedFetch(String key, Session session, String accountTag, String name, byte[] tag, Credential credential,
                 String fileId, String revision, long size, long chunkStart, int chunkLength) {
@@ -381,9 +446,29 @@ public final class ChunkCache {
         synchronized void leave() {
             waiters--;
             if (waiters == 0 && !result.isDone()) {
+                if (keepForCache && progressed() && (orphans.contains(this)
+                        || (orphans.size() < MAX_ORPHAN_FILLS && orphans.add(this) && orphanFills.incrementAndGet() > 0))) {
+                    // Batch 10.6: validated bytes are flowing and an application was reading them: finish
+                    // into the cache (same admission rules); a later reader of this chunk joins it.
+                    return;
+                }
                 abandoned = true;
                 cancel.cancel();
                 inflight.remove(key, this);
+            }
+        }
+
+        synchronized void cancelOrphan() {
+            if (waiters == 0 && !result.isDone()) {
+                abandoned = true;
+                cancel.cancel();
+                inflight.remove(key, this);
+            }
+        }
+
+        private boolean progressed() {
+            synchronized (listeners) {
+                return lastData != null;
             }
         }
 
@@ -395,7 +480,7 @@ public final class ChunkCache {
                     throw new ReadException("cancelled", 409);
                 }
                 ProviderReader.Result r = reader.read(credential, fileId, chunkStart, chunkStart + chunkLength - 1, size,
-                        revision, cancel);
+                        revision, cancel, this::progress);
                 misses.incrementAndGet();
                 providerBytes.addAndGet(r.length());
                 String reason = admit(r);
@@ -411,6 +496,11 @@ public final class ChunkCache {
             } finally {
                 credential.inFlight.remove(cancel);
                 inflight.remove(key, this);
+                orphans.remove(this);
+                synchronized (listeners) {
+                    listeners.clear();
+                    lastData = null;
+                }
             }
         }
 
@@ -464,6 +554,7 @@ public final class ChunkCache {
         counters.put("hits", hits.get());
         counters.put("misses", misses.get());
         counters.put("notAdmitted", notAdmitted.get());
+        counters.put("orphanFills", orphanFills.get());
         counters.put("evictions", snap.evictions());
         counters.put("corruptions", snap.corruptions());
         counters.put("bytesRequested", bytesRequested.get());

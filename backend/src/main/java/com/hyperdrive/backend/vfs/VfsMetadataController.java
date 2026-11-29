@@ -51,8 +51,13 @@ public class VfsMetadataController {
     public record VfsAccounts(List<VfsAccount> items) {
     }
 
+    /**
+     * One listed entry. Batch 10.6: {@code providerRevision} and {@code canDownload} are the same
+     * owner-checked values the single-file route returns, so the agent's OpenRead right after a listing
+     * can reuse them instead of asking again.
+     */
     public record VfsEntry(String id, String name, ProviderFile.FileKind kind, Long sizeBytes, Instant modifiedAt,
-            String directoryLocator) {
+            String directoryLocator, String providerRevision, boolean canDownload) {
     }
 
     public record VfsPage(List<VfsEntry> items, String continuation) {
@@ -97,7 +102,7 @@ public class VfsMetadataController {
         FileListing listing = files.list(principal.userId(), accountId, directory, continuation, pageSize);
         List<VfsEntry> items = listing.items().stream()
                 .map(f -> new VfsEntry(f.providerFileId(), f.name(), f.kind(), f.sizeBytes(), f.modifiedAt(),
-                        f.directoryLocator()))
+                        f.directoryLocator(), f.providerRevision(), f.canDownload()))
                 .toList();
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new VfsPage(items, listing.continuation()));
     }

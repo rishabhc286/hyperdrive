@@ -161,10 +161,10 @@ public final class Agent {
                 // Encrypted chunk cache under the agent's own data directory (inert until a key arrives).
                 cache = new ChunkCache(bootstrap.dataDir().resolve("cache"), provider, log::info);
                 reads = new ReadService(credentials, provider, cache);
-                vfs = new VfsMetadataService(metadataSource, clock);
                 broker = new CredentialBroker(credentials, clock);
                 vfsReads = new VfsReadService(reads, broker, metadataSource, clock);
                 vfsReads.perf(log::debug);
+                vfs = new VfsMetadataService(metadataSource, clock, vfsReads); // shares recent metadata (10.6)
                 Map<String, LocalApiServer.PostRoute> posts = new HashMap<>();
                 posts.put("/local/v1/credentials", this::installCredential);
                 posts.put("/local/v1/credentials/clear", this::clearCredentials);

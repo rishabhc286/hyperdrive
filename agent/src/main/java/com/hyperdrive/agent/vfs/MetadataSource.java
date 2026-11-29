@@ -10,7 +10,17 @@ public interface MetadataSource {
     record Account(UUID id, String provider, String rootType, String status) {
     }
 
-    record Entry(String id, String name, String kind, Long sizeBytes, Instant modifiedAt, String directoryLocator) {
+    /**
+     * One listed entry. Batch 10.6: {@code providerRevision} and {@code canDownload} (null when the
+     * backend didn't send them) let an open right after the listing skip a second backend lookup.
+     */
+    record Entry(String id, String name, String kind, Long sizeBytes, Instant modifiedAt, String directoryLocator,
+            String providerRevision, Boolean canDownload) {
+
+        public Entry(String id, String name, String kind, Long sizeBytes, Instant modifiedAt, String directoryLocator) {
+            this(id, name, kind, sizeBytes, modifiedAt, directoryLocator, null, null);
+        }
+
         /** Names are user content: never logged. */
         @Override
         public String toString() {
