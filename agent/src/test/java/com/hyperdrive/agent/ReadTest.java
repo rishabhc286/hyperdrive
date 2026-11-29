@@ -20,6 +20,9 @@ import java.util.Map;
 import java.util.Random;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
@@ -341,18 +344,30 @@ class ReadTest {
         providers.modes.put("slow", FakeProviders.Mode.SLOW);
         providers.slowMillis = 600;
         String h = driveHandle();
-        List<CompletableFuture<String>> calls = new ArrayList<>();
-        for (int i = 0; i < 6; i++) {
-            calls.add(CompletableFuture.supplyAsync(() -> {
-                try {
-                    return code(read(h, "slow", 0, 10, 100, null));
-                } catch (Exception e) {
-                    throw new IllegalStateException(e);
-                }
-            }));
+        // Own threads + a start latch: the 6 reads must really be in flight together. The common
+        // ForkJoinPool has only (CPUs - 1) threads (3 on a 4-vCPU CI runner), which never exceeded the
+        // per-account limit of 4 (Batch 12 CI fix; product limits unchanged).
+        int n = 6;
+        ExecutorService pool = Executors.newFixedThreadPool(n);
+        try {
+            CountDownLatch start = new CountDownLatch(1);
+            List<CompletableFuture<String>> calls = new ArrayList<>();
+            for (int i = 0; i < n; i++) {
+                calls.add(CompletableFuture.supplyAsync(() -> {
+                    try {
+                        start.await();
+                        return code(read(h, "slow", 0, 10, 100, null));
+                    } catch (Exception e) {
+                        throw new IllegalStateException(e);
+                    }
+                }, pool));
+            }
+            start.countDown();
+            List<String> codes = calls.stream().map(CompletableFuture::join).toList();
+            assertThat(codes).contains("too_busy");
+        } finally {
+            pool.shutdownNow();
         }
-        List<String> codes = calls.stream().map(CompletableFuture::join).toList();
-        assertThat(codes).contains("too_busy");
     }
 
     // --- Dropbox -----------------------------------------------------------------------------

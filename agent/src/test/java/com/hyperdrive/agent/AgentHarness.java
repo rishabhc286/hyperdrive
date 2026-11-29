@@ -46,7 +46,13 @@ final class AgentHarness implements AutoCloseable {
         agent = new Agent(stdin, new PrintStream(stdout, true, StandardCharsets.UTF_8),
                 new PrintStream(stderr, true, StandardCharsets.UTF_8), Clock.systemUTC(), bootstrapTimeout, endpoints,
                 d -> Thread.sleep(Math.min(d.toMillis(), 20)), providerTimeout);
-        exit = CompletableFuture.supplyAsync(agent::run);
+        // Own daemon thread, not the common ForkJoinPool: the agent runs for the whole test and would
+        // otherwise hold one of the pool's few threads on small CI runners (Batch 12 CI fix).
+        exit = CompletableFuture.supplyAsync(agent::run, task -> {
+            Thread t = new Thread(task, "test-agent-main");
+            t.setDaemon(true);
+            t.start();
+        });
     }
 
     /** Authenticated JSON POST to the agent; returns the raw response (bytes). */

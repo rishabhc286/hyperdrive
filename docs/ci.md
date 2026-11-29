@@ -18,7 +18,7 @@ signing secret's *presence*.
 | `release.yml` — Release | tags `v*` | version gate (tag = backend/agent/desktop versions, no `-SNAPSHOT`); signing gate (placeholder); full builds + tests; artifacts `hyperdrive-backend-*.jar`, `hyperdrive-agent.jar`, `hyperdrive-desktop-build.zip`, `hyperdrive-vfs.exe`; CycloneDX SBOMs (Maven plugin 2.9.3, `@cyclonedx/cyclonedx-npm` 7.0.1); `SHA256SUMS.txt`; build-provenance attestation (`actions/attest-build-provenance`, Sigstore; free for public repositories); **draft** release via `gh release create --draft`. Final job needs `contents: write`, `id-token: write`, `attestations: write` | Ubuntu + Windows |
 | `dependabot.yml` | weekly | update PRs for Maven (`/backend`, `/agent`), npm (`/desktop`), GitHub Actions | — |
 
-### Failure policy (default agreed in Batch 12; change with the owner)
+### Failure policy (confirmed by the owner on 2026-11-29, Batch 12)
 
 - Vulnerabilities: **fail on High and Critical**; Moderate/Low are printed as warnings (OSV severity
   from the GitHub-reviewed level; an unrated advisory counts as High so it isn't missed).
