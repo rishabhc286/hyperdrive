@@ -434,6 +434,7 @@ Evidence labels: **mock** (unit/integration tests), **fixture** (real mount, fak
 | SEC-L5 | Low | VFS (native) | Spectre mitigations (`/Qspectre`) not enabled: the Spectre-mitigated MSVC libraries are not installed on the build machine, so it was not verified. | Documented (open) |
 | SEC-L6 | Low | Agent | The loopback API has no back-off after failed authentication (`LocalApiServer.java:166`); secrets are 256-bit, so guessing is infeasible; a local flood is bounded by 16 workers / 32 queued. | Documented |
 | SEC-L7 | Low | Backend | Rate-limit buckets are keyed by path and remote address (`RateLimitFilter.java`); behind a reverse proxy all clients would share one address. Loopback-only default today. | Documented (configure before any non-loopback deployment) |
+| UX-L1 | Low | Agent / desktop | The drive card kept the last read issue (and the last renewal failure) for the agent's lifetime, e.g. a network error long after reads had recovered. | **Fixed**: shown only while current (no later successful read, at most 2 min; a successful renewal clears the renewal failure) in `VfsReadService.stats` / `CredentialBroker`; counters kept; test `aReadProblemIsShownOnlyUntilAReadSucceedsAgainOrTwoMinutesPass` |
 
 Checked without findings (code review unless marked): loopback-only bind, Host/Origin checks,
 constant-time secret and capability compare, JSON body limit 16 KiB, no queries/chunked bodies,

@@ -712,4 +712,31 @@ class VfsReadServiceTest {
         assertThat(code(() -> service.open(mount, drive, "gL1", 2000))).isEqualTo("file_changed"); // backend asked
         assertThat(meta.calls.get()).isEqualTo(before + 1);
     }
+
+    // --- UX-L1: the drive card shows a read problem only while it is current ---------------------
+
+    @Test
+    void aReadProblemIsShownOnlyUntilAReadSucceedsAgainOrTwoMinutesPass() throws Exception {
+        googleFile("gux1", 1000, 1);
+        installDirect(drive);
+        String h = service.open(mount, drive, "gux1", 1000).handle();
+        assertThat(service.stats().get("lastError")).isNull();
+
+        provider.files.remove("gux1"); // the file vanished at the provider: reads fail
+        assertThat(code(() -> read(h, 0, 10))).isEqualTo("not_found");
+        assertThat(service.stats().get("lastError")).as("current problem is shown").isEqualTo("not_found");
+
+        googleFile("gux1", 1000, 1); // back again: the next read succeeds
+        read(h, 100, 10);
+        assertThat(service.stats().get("lastError")).as("cleared by a later success").isNull();
+
+        provider.files.remove("gux1");
+        assertThat(code(() -> read(h, 200, 10))).isEqualTo("not_found");
+        assertThat(service.stats().get("lastError")).isEqualTo("not_found");
+        clock.advance(VfsReadService.ISSUE_SHOWN_FOR.plusSeconds(1));
+        assertThat(service.stats().get("lastError")).as("old problems expire").isNull();
+        @SuppressWarnings("unchecked")
+        Map<String, Long> failures = (Map<String, Long>) service.stats().get("failures");
+        assertThat(failures).as("the counters themselves are kept").containsEntry("not_found", 2L);
+    }
 }

@@ -85,6 +85,8 @@ public final class CredentialBroker {
     final AtomicLong installed = new AtomicLong();
     final AtomicLong failed = new AtomicLong();
     private volatile String lastFailure;
+    /** UX-L1: when {@link #lastFailure} happened; a later successful install clears it. */
+    private volatile java.time.Instant lastFailureAt;
 
     public CredentialBroker(CredentialRegistry credentials, Clock clock) {
         this.credentials = credentials;
@@ -250,6 +252,8 @@ public final class CredentialBroker {
             Pending p = pending.remove(accountId);
             failures.remove(accountId);
             installed.incrementAndGet();
+            lastFailure = null; // renewal works again: no stale failure on the drive card
+            lastFailureAt = null;
             p.done.complete(null);
             return result;
         }
@@ -270,7 +274,12 @@ public final class CredentialBroker {
         failures.put(accountId, new Failure(code, PERMANENT.contains(code) ? null : clock.instant().plus(TRANSIENT_BACKOFF)));
         failed.incrementAndGet();
         lastFailure = code;
+        lastFailureAt = clock.instant();
         p.done.completeExceptionally(failureException(code));
+    }
+
+    java.time.Instant lastFailureAt() {
+        return lastFailureAt;
     }
 
     String lastFailure() {

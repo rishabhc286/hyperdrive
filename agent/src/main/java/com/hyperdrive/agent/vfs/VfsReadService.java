@@ -175,6 +175,16 @@ public final class VfsReadService {
     private final AtomicLong cacheBytes = new AtomicLong();
     private final Map<String, AtomicLong> failures = new ConcurrentHashMap<>();
     private volatile String lastError;
+    /**
+     * UX-L1: the drive card shows a read problem only while it is current: not after a later read
+     * succeeded and not after {@link #ISSUE_SHOWN_FOR}. The failure counters themselves are kept.
+     */
+    static final Duration ISSUE_SHOWN_FOR = Duration.ofMinutes(2);
+    private volatile Instant lastErrorAt;
+    /** Order of the last failure and the last success (a sequence, so equal timestamps can't tie). */
+    private final AtomicLong outcomeSeq = new AtomicLong();
+    private volatile long lastErrorSeq;
+    private volatile long lastSuccessSeq;
     private volatile java.util.function.Consumer<String> perf = m -> { };
     private final Duration readDeadline;
     private final Duration renewalWait;
@@ -387,6 +397,7 @@ public final class VfsReadService {
                     throw new ReadException("cancelled", 409); // closed while reading: no bytes after close
                 }
                 readsServed.incrementAndGet();
+                lastSuccessSeq = outcomeSeq.incrementAndGet();
                 bytesReturned.addAndGet(result.length());
                 providerBytes.addAndGet(result.providerBytes());
                 cacheBytes.addAndGet(result.cacheBytes());
@@ -539,13 +550,13 @@ public final class VfsReadService {
         Map<String, Long> f = new TreeMap<>();
         failures.forEach((k, v) -> f.put(k, v.get()));
         out.put("failures", f);
-        out.put("lastError", lastError);
+        out.put("lastError", lastSuccessSeq > lastErrorSeq ? null : current(lastError, lastErrorAt));
         Map<String, Object> renewals = new LinkedHashMap<>();
         renewals.put("requested", broker.requested.get());
         renewals.put("installed", broker.installed.get());
         renewals.put("failed", broker.failed.get());
         renewals.put("pending", broker.pendingCount());
-        renewals.put("lastFailure", broker.lastFailure());
+        renewals.put("lastFailure", current(broker.lastFailure(), broker.lastFailureAt()));
         out.put("renewals", renewals);
         out.put("streaming", pool.stats());
         Map<String, Object> openMetadata = new LinkedHashMap<>();
@@ -573,10 +584,20 @@ public final class VfsReadService {
         }
     }
 
+    /** A problem worth showing: recent (the caller also checks that nothing succeeded since). */
+    private String current(String code, Instant at) {
+        if (code == null || at == null) {
+            return null;
+        }
+        return clock.instant().isBefore(at.plus(ISSUE_SHOWN_FOR)) ? code : null;
+    }
+
     private void count(String code) {
         String c = COUNTED_FAILURES.contains(code) ? code : "other";
         failures.computeIfAbsent(c, k -> new AtomicLong()).incrementAndGet();
         lastError = c;
+        lastErrorAt = clock.instant();
+        lastErrorSeq = outcomeSeq.incrementAndGet();
     }
 
     private static ReadException fromMetadata(MetadataSource.MetadataException e) {

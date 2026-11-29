@@ -326,4 +326,4 @@ pane, drag-out), and the 7-day Testing-mode reconnect.
 | E3c: Task Manager (Details) kill of Electron with the drive mounted | live | **Passed**: agent and VFS exited by themselves, H: removed, no orphans. (A first attempt was a normal close without a mount: also clean.) |
 | E4: Notepad, Photos (JPG/PNG), Acrobat (PDF), Media Player (MP4/WAV), Explorer preview pane, save refused, both providers | live (user-run) | **Passed** (reported by the user) |
 | E5: > 4 GiB file on a real provider (`make-large-file.mjs` 4.5 GiB position-encoded file; `large-file-check.mjs`) | live | **Not executed yet**: Google upload in progress (~4 h at the measured upload rate); Dropbox free plan (2 GB) can't hold it |
-| UX-L1 (found during E3): the drive card keeps showing the last read issue (e.g. from the network test) after everything recovered | live observation | Documented (Low), not fixed |
+| UX-L1 (found during E3): the drive card kept showing the last read issue after everything recovered | live observation; fix mock-tested | **Fixed** (shown only while current); live re-check after the app runs the new agent: **Not executed** |
