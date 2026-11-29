@@ -186,6 +186,7 @@ function registerIpc(
     const instance = status.state === 'ready' ? agent.instanceId() : null;
     if (mountedAgentInstance !== null && instance !== mountedAgentInstance) void drive.teardown();
     mountedAgentInstance = instance;
+    drive.refresh(); // the drive's availability depends on the agent (e.g. ready shortly after start)
   });
 
   handleTrusted(StreamingIpcChannel.getStatus, (args) => {
@@ -291,6 +292,7 @@ function registerIpc(
   auth.onChange((status) => {
     // Sign-out or session expiry: unmount the drive and revoke its capability and grant first.
     if (endsCacheSession(status.phase)) void drive.teardown();
+    drive.refresh(); // signed in / out changes whether the drive can be mounted
     if (status.phase === 'signed-in') cache.noteUser(status.user?.id ?? null);
     if (status.phase !== 'signed-in') {
       storage.reset();

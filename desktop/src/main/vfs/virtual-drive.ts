@@ -100,6 +100,15 @@ export class VirtualDriveCoordinator {
     return () => this.listeners.delete(listener);
   }
 
+  /**
+   * Re-announces the status after something it depends on changed outside this class: the local
+   * agent becoming ready or stopping, sign-in/sign-out. Without it the renderer kept the status it
+   * read at startup (e.g. "agent not running yet") until the card was shown again.
+   */
+  refresh(): void {
+    this.emit();
+  }
+
   async status(): Promise<VirtualDriveStatus> {
     const prerequisite = this.deps.prerequisite();
     const base = { driveLetter: this.letter, phase: this.phase, prerequisite, activity: null };

@@ -74,6 +74,21 @@ function setup(overrides: Partial<VirtualDriveDeps> = {}) {
 }
 
 describe('VirtualDriveCoordinator', () => {
+  it('announces a new status when the agent becomes ready or the user signs in after startup', async () => {
+    const t = setup();
+    t.setPrerequisite('agent-unavailable'); // app just started: the agent isn't ready yet
+    t.setUser(null);
+    const seen: string[] = [];
+    t.drive.onChange((s) => seen.push(s.state));
+    expect((await t.drive.status()).state).toBe('prerequisite-missing');
+    t.setPrerequisite(null); // agent ready
+    t.drive.refresh();
+    await vi.waitFor(() => expect(seen).toEqual(['signed-out']));
+    t.setUser(USER); // session restored
+    t.drive.refresh();
+    await vi.waitFor(() => expect(seen).toEqual(['signed-out', 'ready']));
+  });
+
   it('mounts with a scoped grant and capability, and never exposes them in status', async () => {
     const t = setup();
     const status = await t.drive.mount();
