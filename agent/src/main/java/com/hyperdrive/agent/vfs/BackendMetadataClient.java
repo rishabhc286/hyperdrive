@@ -134,7 +134,17 @@ public final class BackendMetadataClient implements MetadataSource {
             throw invalid();
         }
         Long sizeBytes = size == null || size.isNull() ? null : size.asLong();
-        return new FileMeta(id, provider, kind, sizeBytes, text(body, "providerRevision", 256), download.asBoolean());
+        Instant modified = null;
+        String modifiedText = text(body, "modifiedAt", 64);
+        if (modifiedText != null) {
+            try {
+                modified = Instant.parse(modifiedText);
+            } catch (DateTimeParseException e) {
+                throw invalid();
+            }
+        }
+        return new FileMeta(id, provider, kind, sizeBytes, text(body, "providerRevision", 256), download.asBoolean(),
+                modified);
     }
 
     private JsonNode get(MountRegistry.Mount mount, String pathAndQuery) throws MetadataException {

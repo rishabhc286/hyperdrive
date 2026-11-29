@@ -207,6 +207,15 @@ class VfsContentApiTest {
         HttpResponse<byte[]> ok = agent.post(port, "/local/v1/vfs/streaming", good);
         assertThat(ok.statusCode()).isEqualTo(200);
         assertThat(json(ok).get("readAheadBytes").asLong()).isEqualTo(8L << 20);
+        assertThat(json(ok).get("tailPrefetch").asBoolean()).as("Batch 10.7: absent = on (older desktops)").isTrue();
+        Map<String, Object> noTail = new java.util.HashMap<>(good);
+        noTail.put("tailPrefetch", false);
+        HttpResponse<byte[]> off = agent.post(port, "/local/v1/vfs/streaming", noTail);
+        assertThat(off.statusCode()).isEqualTo(200);
+        assertThat(json(off).get("tailPrefetch").asBoolean()).isFalse();
+        Map<String, Object> badTail = new java.util.HashMap<>(good);
+        badTail.put("tailPrefetch", "no");
+        assertThat(agent.post(port, "/local/v1/vfs/streaming", badTail).statusCode()).isEqualTo(400);
         for (Map<String, Object> bad : List.<Map<String, Object>>of(
                 Map.of("enabled", true, "bufferBytesPerHandle", 1L << 20, "bufferBytesTotal", 128L << 20, "readAheadBytes", 0),
                 Map.of("enabled", true, "bufferBytesPerHandle", 32L << 20, "bufferBytesTotal", 8L << 30, "readAheadBytes", 0),

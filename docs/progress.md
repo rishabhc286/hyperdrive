@@ -1,5 +1,31 @@
 # Progress
 
+## Batch 10.7: shared Google buffers and tail prefetch (2026-11-29)
+
+- Approved by the user with conditions (ADR 0008). Measured before/after each change (fake provider,
+  VLC real frames, provider bytes, amplification, memory); both improved and were kept.
+- Google buffer sharing between open handles of one file: memory only, dropped with the last handle,
+  keyed per generation/account/file/size/modified time, re-checked on every open, 60 s join window,
+  ≤ 32, cleared on logout/disconnect/unmount/agent restart/credential loss. Google first frame (fake)
+  8.3 → 2.9 s, seek 9.7 → 2.5 s; provider bytes 4.5 → 2.2 MiB.
+- Tail prefetch (MP4 family from the listing, ≥ 8 MiB, once per open, Google ≤ 1 MiB / Dropbox one
+  4 MiB chunk, 1 per file per minute and 6 per account per minute, cancelled on close, counted,
+  Settings → Streaming toggle): Google index-at-end start 4.1 → 2.0 s; Dropbox start 4.9 → 3.6–4.5 s.
+- Metrics added: provider responses/body bytes at the source (`provider` in `/local/v1/vfs/status`),
+  read-ahead/tail bytes in the drive's provider/cache counters, sharing and tail counters; the VLC
+  check prints per-run provider bytes, amplification, peak buffer and agent memory.
+- Found and fixed while measuring: (1) a shared buffer must live while any handle of the file is open
+  (VLC probes open/close in turn beside one long-lived handle): off→on case 6.1 → 2.8 s; (2) a tail
+  block an application read from finishes into the Dropbox cache (live index-at-end 0.9 → 3.0 s regression).
+- Live (one run, build before fix 2): Google first frame 7.7–11.8 → 2.5–3.2 s, seek 8.8–12.9 → 2.7–3.7 s;
+  Dropbox seek 4.9–5.4 → 3.5–4.9 s; 0 VLC errors. Final build live: Google 3.0–3.5 s start / 1.9–3.9 s
+  seek; Dropbox 0.7–3.2 s / 0.7–4.7 s (index-at-end start 0.7 s confirmed); paced Big Buck Bunny 0 stalls
+  (one earlier Dropbox round had 19 stalls / 33 s, not reproduced).
+- Tests: agent 147 → 159 (SharedGoogleBuffersTest 5, TailPrefetchTest 3, StreamBufferTest +4,
+  ChunkCacheTest +1, settings route); desktop 308 → 309. All 8 real-mount checks pass on the final build.
+- Watch: agent working set ~470–500 MiB after a long off→on fixture run (buffers 2–13 MiB); not
+  investigated further.
+
 ## Batch 10.6: faster first frame and seek (2026-11-29)
 
 - Goal (from the 10.5 live numbers): cut the open (~1.7–1.9 s, a backend lookup per open, VLC opens

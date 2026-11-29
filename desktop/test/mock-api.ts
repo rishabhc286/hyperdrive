@@ -220,7 +220,16 @@ export function createMockAgent(initial: AgentStatus = AGENT_READY) {
 
 export function createMockStreaming() {
   let settings: StreamingSettingsView = DEFAULT_STREAMING_SETTINGS;
-  const counters = { bytesRequested: 0, bytesFromBuffer: 0, readAheadBytesFetched: 0, readAheadBytesWasted: 0, bytesHeld: 0, readAheadBackoffs: 0 };
+  const counters = {
+    bytesRequested: 0,
+    bytesFromBuffer: 0,
+    readAheadBytesFetched: 0,
+    readAheadBytesWasted: 0,
+    bytesHeld: 0,
+    readAheadBackoffs: 0,
+    tailPrefetchBytes: 0,
+    tailPrefetchBytesWasted: 0
+  };
   const api = {
     getStatus: vi.fn(async () => ({ ok: true as const, value: { settings, counters } })),
     setSettings: vi.fn(async (next: StreamingSettingsView) => {

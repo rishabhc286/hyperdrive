@@ -874,4 +874,52 @@ class ChunkCacheTest {
             c.shutdown();
         }
     }
+
+    @Test
+    void readAheadThatAnApplicationReadFromBeforeLeavingFinishesIntoTheCache() throws Exception {
+        ProgressiveSource src = new ProgressiveSource(100_000);
+        byte[] f = file(C, 46);
+        src.inner.content.put("id:u@" + REV1, f);
+        ChunkCache c = new ChunkCache(temp.resolve("cache-u"), src, m -> { });
+        c.startSession(user, key, false);
+        try {
+            java.util.concurrent.atomic.AtomicBoolean usedByApp = new java.util.concurrent.atomic.AtomicBoolean();
+            java.util.concurrent.atomic.AtomicInteger seen = new java.util.concurrent.atomic.AtomicInteger();
+            ReadProgress aheadListener = new ReadProgress() {
+                @Override
+                public void available(byte[] data, int available) {
+                    seen.set(available);
+                }
+
+                @Override
+                public boolean finishForCache() {
+                    return usedByApp.get(); // false when it started listening (read-ahead)
+                }
+            };
+            CancelToken t = new CancelToken();
+            CompletableFuture<Object> r = CompletableFuture.supplyAsync(() -> {
+                try {
+                    return c.read(box, "id:u", REV1, f.length, 0, C, t, aheadListener);
+                } catch (ReadException e) {
+                    return e;
+                }
+            });
+            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (seen.get() == 0 && System.nanoTime() < until) {
+                Thread.sleep(5);
+            }
+            usedByApp.set(true); // an application read from the arriving bytes
+            t.cancel(); // its handle closed
+            r.get(5, TimeUnit.SECONDS);
+            assertThat(c.status().counters()).containsEntry("orphanFills", 1L);
+            src.finish.countDown();
+            until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (c.status().store().entries() == 0 && System.nanoTime() < until) {
+                Thread.sleep(10);
+            }
+            assertThat(c.status().store().entries()).as("admitted under the unchanged rules").isEqualTo(1);
+        } finally {
+            c.shutdown();
+        }
+    }
 }

@@ -85,6 +85,7 @@ public final class Agent {
     /** Batch 9: mounted content reads (agent-owned read contexts) and their credential renewal. */
     private CredentialBroker broker;
     private VfsReadService vfsReads;
+    private ProviderReader provider;
 
     public Agent(InputStream stdin, PrintStream stdout, PrintStream stderr, Clock clock, Duration bootstrapTimeout) {
         this(stdin, stdout, stderr, clock, bootstrapTimeout, ProviderEndpoints.PRODUCTION, d -> Thread.sleep(d),
@@ -155,7 +156,7 @@ public final class Agent {
         try (lock) {
             startedAt = clock.instant();
             try {
-                ProviderReader provider = new ProviderReader(endpoints, Duration.ofSeconds(5), providerRequestTimeout,
+                provider = new ProviderReader(endpoints, Duration.ofSeconds(5), providerRequestTimeout,
                         sleeper);
                 provider.perf(log::debug);
                 // Encrypted chunk cache under the agent's own data directory (inert until a key arrives).
@@ -403,6 +404,7 @@ public final class Agent {
             }
         }
         int cleared = credentials.clear(accountId);
+        vfsReads.credentialsLost(accountId); // Batch 10.7: shared Google buffers of lost credentials go
         if (accountId != null) {
             // Disconnect: that account's mounted read handles end too (the drive is also unmounted).
             int dropped = vfsReads.dropAccount(accountId);
@@ -617,6 +619,7 @@ public final class Agent {
         out.put("active", mount != null);
         out.put("generation", mount == null ? null : mount.generation());
         out.put("reads", vfsReads.stats());
+        out.put("provider", provider == null ? Map.of() : provider.stats()); // Batch 10.7: counted at the source
         return out;
     }
 
@@ -779,6 +782,7 @@ public final class Agent {
             UUID accountId = UUID.fromString(body.path("accountId").asString(""));
             String code = body.path("code").asString();
             broker.fail(body.get("generation").asLong(), accountId, code);
+            vfsReads.credentialsLost(accountId); // renewal failed: no shared buffer outlives the credential
             log.info("Credential renewal for account " + accountId + " failed: " + code);
             return new LocalApiServer.Response.Json(200, Map.of("recorded", true));
         } catch (ReadException e) {
@@ -789,20 +793,25 @@ public final class Agent {
     }
 
     private LocalApiServer.Response vfsStreaming(JsonNode body) {
-        if (!onlyFields(body, Set.of("enabled", "bufferBytesPerHandle", "bufferBytesTotal", "readAheadBytes"))
+        // Batch 10.7: optional "tailPrefetch" (boolean; absent = on, the default).
+        JsonNode tail = body.get("tailPrefetch");
+        if (!onlyFields(body, Set.of("enabled", "bufferBytesPerHandle", "bufferBytesTotal", "readAheadBytes", "tailPrefetch"))
                 || !body.path("enabled").isBoolean() || !body.path("bufferBytesPerHandle").isIntegralNumber()
-                || !body.path("bufferBytesTotal").isIntegralNumber() || !body.path("readAheadBytes").isIntegralNumber()) {
+                || !body.path("bufferBytesTotal").isIntegralNumber() || !body.path("readAheadBytes").isIntegralNumber()
+                || (tail != null && !tail.isBoolean())) {
             return badRequest("invalid_request");
         }
         try {
             com.hyperdrive.agent.vfs.StreamingSettings s = com.hyperdrive.agent.vfs.StreamingSettings.validated(
                     body.path("enabled").asBoolean(), body.path("bufferBytesPerHandle").asLong(),
-                    body.path("bufferBytesTotal").asLong(), body.path("readAheadBytes").asLong());
+                    body.path("bufferBytesTotal").asLong(), body.path("readAheadBytes").asLong(),
+                    tail == null || tail.asBoolean());
             vfsReads.applySettings(s);
             log.info("Streaming settings: enabled=" + s.enabled() + " perHandle=" + s.bufferBytesPerHandle() + " total="
-                    + s.bufferBytesTotal() + " readAhead=" + s.readAheadBytes());
+                    + s.bufferBytesTotal() + " readAhead=" + s.readAheadBytes() + " tailPrefetch=" + s.tailPrefetch());
             return new LocalApiServer.Response.Json(200, Map.of("enabled", s.enabled(), "bufferBytesPerHandle",
-                    s.bufferBytesPerHandle(), "bufferBytesTotal", s.bufferBytesTotal(), "readAheadBytes", s.readAheadBytes()));
+                    s.bufferBytesPerHandle(), "bufferBytesTotal", s.bufferBytesTotal(), "readAheadBytes", s.readAheadBytes(),
+                    "tailPrefetch", s.tailPrefetch()));
         } catch (ReadException e) {
             return readError(e);
         }

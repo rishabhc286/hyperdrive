@@ -3,6 +3,7 @@ import { dirname } from 'node:path';
 import {
   DEFAULT_STREAMING_SETTINGS,
   isValidStreamingSettings,
+  normalizeStoredStreamingSettings,
   type StreamingCounters,
   type StreamingResult,
   type StreamingSettingsView,
@@ -38,7 +39,8 @@ export class StreamingSettingsStore {
     let loaded: StreamingSettingsView = DEFAULT_STREAMING_SETTINGS;
     try {
       const parsed = JSON.parse(await this.fs.readFile(this.file, 'utf8')) as { v?: unknown; settings?: unknown };
-      if (parsed.v === 1 && isValidStreamingSettings(parsed.settings)) loaded = parsed.settings;
+      const normalized = parsed.v === 1 ? normalizeStoredStreamingSettings(parsed.settings) : null;
+      if (normalized) loaded = normalized;
     } catch {
       // missing or unreadable: defaults
     }
@@ -67,7 +69,8 @@ export class StreamingSettingsStore {
       enabled: next.enabled,
       bufferBytesPerHandle: next.bufferBytesPerHandle,
       bufferBytesTotal: next.bufferBytesTotal,
-      readAheadBytes: next.readAheadBytes
+      readAheadBytes: next.readAheadBytes,
+      tailPrefetch: next.tailPrefetch
     };
     await this.fs.mkdir(dirname(this.file), { recursive: true });
     await this.fs.writeFile(`${this.file}.tmp`, JSON.stringify({ v: 1, settings: value }), 'utf8');
@@ -100,6 +103,8 @@ function parseCounters(body: unknown): StreamingCounters | null {
     readAheadBytesFetched: n('readAheadBytesFetched'),
     readAheadBytesWasted: n('readAheadBytesWasted'),
     bytesHeld: n('bytesHeld'),
-    readAheadBackoffs: n('readAheadBackoffs')
+    readAheadBackoffs: n('readAheadBackoffs'),
+    tailPrefetchBytes: n('tailPrefetchBytes'),
+    tailPrefetchBytesWasted: n('tailPrefetchBytesWasted')
   };
 }

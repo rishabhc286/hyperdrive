@@ -32,7 +32,13 @@ public interface MetadataSource {
     }
 
     /** Batch 9: one file's current metadata by provider id (no name). */
-    record FileMeta(String id, String provider, String kind, Long sizeBytes, String providerRevision, boolean canDownload) {
+    record FileMeta(String id, String provider, String kind, Long sizeBytes, String providerRevision, boolean canDownload,
+            Instant modifiedAt) {
+
+        public FileMeta(String id, String provider, String kind, Long sizeBytes, String providerRevision,
+                boolean canDownload) {
+            this(id, provider, kind, sizeBytes, providerRevision, canDownload, null);
+        }
     }
 
     /** A failure with a stable code for the VFS; never provider or backend body text. */

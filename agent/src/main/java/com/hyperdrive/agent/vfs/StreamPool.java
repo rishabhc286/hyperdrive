@@ -48,6 +48,35 @@ final class StreamPool {
     final AtomicLong bytesAnsweredEarly = new AtomicLong();
     final AtomicLong foregroundBusyRetries = new AtomicLong();
     final AtomicLong readAheadDeferrals = new AtomicLong();
+    /** Batch 10.7 tail prefetch counters and per-file / per-account rate limits. */
+    final AtomicLong tailPrefetchRequests = new AtomicLong();
+    final AtomicLong tailPrefetchBytes = new AtomicLong();
+    final AtomicLong tailPrefetchBytesWasted = new AtomicLong();
+    final AtomicLong tailPrefetchRateLimited = new AtomicLong();
+    static final Duration TAIL_PER_FILE = Duration.ofSeconds(60);
+    static final int TAIL_PER_ACCOUNT_PER_MINUTE = 6;
+    private final Map<String, Instant> tailLast = new ConcurrentHashMap<>();
+    private final Map<UUID, java.util.Deque<Instant>> tailPerAccount = new ConcurrentHashMap<>();
+
+    /** One tail prefetch per file per minute and at most 6 per account per minute. */
+    synchronized boolean allowTail(UUID account, String fileKey) {
+        Instant now = clock.instant();
+        Instant last = tailLast.get(fileKey);
+        java.util.Deque<Instant> recent = tailPerAccount.computeIfAbsent(account, a -> new java.util.ArrayDeque<>());
+        while (!recent.isEmpty() && !recent.peekFirst().isAfter(now.minus(Duration.ofMinutes(1)))) {
+            recent.pollFirst();
+        }
+        if ((last != null && now.isBefore(last.plus(TAIL_PER_FILE))) || recent.size() >= TAIL_PER_ACCOUNT_PER_MINUTE) {
+            tailPrefetchRateLimited.incrementAndGet();
+            return false;
+        }
+        tailLast.put(fileKey, now);
+        recent.addLast(now);
+        if (tailLast.size() > 10_000) {
+            tailLast.values().removeIf(t -> t.isBefore(now.minus(TAIL_PER_FILE)));
+        }
+        return true;
+    }
 
     StreamPool(Clock clock) {
         this.clock = clock;
@@ -131,6 +160,7 @@ final class StreamPool {
 
     void forget(UUID account) {
         backoffUntil.remove(account);
+        tailPerAccount.remove(account);
     }
 
     void shutdown() {
@@ -157,6 +187,11 @@ final class StreamPool {
         out.put("bytesAnsweredEarly", bytesAnsweredEarly.get());
         out.put("foregroundBusyRetries", foregroundBusyRetries.get());
         out.put("readAheadDeferrals", readAheadDeferrals.get());
+        out.put("tailPrefetch", s.tailPrefetch());
+        out.put("tailPrefetchRequests", tailPrefetchRequests.get());
+        out.put("tailPrefetchBytes", tailPrefetchBytes.get());
+        out.put("tailPrefetchBytesWasted", tailPrefetchBytesWasted.get());
+        out.put("tailPrefetchRateLimited", tailPrefetchRateLimited.get());
         return out;
     }
 }

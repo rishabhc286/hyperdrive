@@ -36,7 +36,7 @@ function agentPort(ready = true): StreamingAgentPort & { post: ReturnType<typeof
 describe('streaming settings (Batch 10.5)', () => {
   it('validates the ADR 0006 bounds like the agent does', () => {
     expect(isValidStreamingSettings(DEFAULT_STREAMING_SETTINGS)).toBe(true);
-    const ok = { enabled: false, bufferBytesPerHandle: 8 * MIB, bufferBytesTotal: 32 * MIB, readAheadBytes: 0 };
+    const ok = { enabled: false, bufferBytesPerHandle: 8 * MIB, bufferBytesTotal: 32 * MIB, readAheadBytes: 0, tailPrefetch: true };
     expect(isValidStreamingSettings(ok)).toBe(true);
     for (const bad of [
       { ...ok, bufferBytesPerHandle: 4 * MIB },
@@ -47,6 +47,7 @@ describe('streaming settings (Batch 10.5)', () => {
       { ...ok, readAheadBytes: -1 },
       { ...ok, readAheadBytes: 1.5 },
       { ...ok, enabled: 'yes' },
+      { ...ok, tailPrefetch: 1 },
       { ...ok, path: 'C:\\' },
       { enabled: true }
     ]) {
@@ -68,6 +69,18 @@ describe('streaming settings (Batch 10.5)', () => {
     expect((await reloaded.settings()).enabled).toBe(false);
   });
 
+  it('keeps settings saved before Batch 10.7 and adds tail prefetch (on); can switch it off', async () => {
+    const legacy = { enabled: true, bufferBytesPerHandle: 32 * MIB, bufferBytesTotal: 128 * MIB, readAheadBytes: 8 * MIB };
+    const m = memoryFs(JSON.stringify({ v: 1, settings: legacy }));
+    const agent = agentPort();
+    const store = new StreamingSettingsStore('/s.json', agent, m.fs);
+    expect(await store.settings()).toEqual({ ...legacy, tailPrefetch: true });
+    const off = { ...legacy, tailPrefetch: false };
+    await store.set(off);
+    expect(agent.post).toHaveBeenCalledWith('/local/v1/vfs/streaming', off, 5_000);
+    expect(JSON.parse(m.files.get('/s.json') ?? '{}')).toEqual({ v: 1, settings: off });
+  });
+
   it('refuses invalid values without saving or pushing, and ignores a tampered file', async () => {
     const m = memoryFs(JSON.stringify({ v: 1, settings: { ...DEFAULT_STREAMING_SETTINGS, bufferBytesTotal: 64 * 1024 * MIB } }));
     const agent = agentPort();
@@ -87,7 +100,9 @@ describe('streaming settings (Batch 10.5)', () => {
       readAheadBytesFetched: 8,
       readAheadBytesWasted: 1,
       bytesHeld: 2,
-      readAheadBackoffs: 0
+      readAheadBackoffs: 0,
+      tailPrefetchBytes: 0,
+      tailPrefetchBytesWasted: 0
     });
     const down = new StreamingSettingsStore('/s.json', agentPort(false), memoryFs().fs);
     const s = await down.getStatus();

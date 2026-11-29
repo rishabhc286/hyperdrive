@@ -60,6 +60,18 @@ public final class ProviderReader implements RangeReader {
     private final ProviderEndpoints endpoints;
     private final Duration requestTimeout;
     private final Sleeper sleeper;
+    /**
+     * Batch 10.7: every content response received and every body byte read from a provider, counted
+     * at the source (including partial bodies of cancelled or failed reads), for honest
+     * provider-bytes and read-amplification figures.
+     */
+    private final java.util.concurrent.atomic.AtomicLong responses = new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong bodyBytes = new java.util.concurrent.atomic.AtomicLong();
+
+    public java.util.Map<String, Long> stats() {
+        return java.util.Map.of("responses", responses.get(), "bodyBytes", bodyBytes.get());
+    }
+
     /** Batch 10.5: per-request timing lines (DEBUG); never ids, names, tokens or bytes. */
     private volatile java.util.function.Consumer<String> perf = m -> { };
 
@@ -156,7 +168,8 @@ public final class ProviderReader implements RangeReader {
             throw new Retryable(new ReadException("unavailable", 502));
         }
         long tHeaders = System.nanoTime();
-        try (InputStream body = response.body()) {
+        responses.incrementAndGet();
+        try (InputStream body = counting(response.body())) {
             cancel.attach(body);
             int status = response.statusCode();
             // We asked for identity; a compressed body would make byte offsets meaningless.
@@ -191,6 +204,29 @@ public final class ProviderReader implements RangeReader {
             }
             throw new Retryable(new ReadException("unavailable", 502));
         }
+    }
+
+    /** Counts body bytes as they are read (Batch 10.7 metrics). */
+    private InputStream counting(InputStream in) {
+        return new java.io.FilterInputStream(in) {
+            @Override
+            public int read() throws IOException {
+                int b = super.read();
+                if (b >= 0) {
+                    bodyBytes.incrementAndGet();
+                }
+                return b;
+            }
+
+            @Override
+            public int read(byte[] buf, int off, int len) throws IOException {
+                int n = super.read(buf, off, len);
+                if (n > 0) {
+                    bodyBytes.addAndGet(n);
+                }
+                return n;
+            }
+        };
     }
 
     private HttpRequest request(Credential credential, String fileId, long start, long end, String expectedRevision) {

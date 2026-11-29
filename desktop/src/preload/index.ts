@@ -89,7 +89,8 @@ const streaming: StreamingApi = {
       enabled: Boolean(input.enabled),
       bufferBytesPerHandle: Number(input.bufferBytesPerHandle),
       bufferBytesTotal: Number(input.bufferBytesTotal),
-      readAheadBytes: Number(input.readAheadBytes)
+      readAheadBytes: Number(input.readAheadBytes),
+      tailPrefetch: Boolean(input.tailPrefetch)
     })
 };
 

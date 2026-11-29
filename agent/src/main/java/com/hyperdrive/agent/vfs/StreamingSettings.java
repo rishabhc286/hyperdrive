@@ -15,8 +15,15 @@ import com.hyperdrive.agent.read.ReadException;
  * @param bufferBytesPerHandle memory for one open file's buffered ranges
  * @param bufferBytesTotal     memory for all open files together
  * @param readAheadBytes       how far ahead of a sequential reader to fetch; 0 = buffer only
+ * @param tailPrefetch         Batch 10.7: fetch the end of a recognized video (MP4 family) once per
+ *                             open, within a small fixed cap (off = never)
  */
-public record StreamingSettings(boolean enabled, long bufferBytesPerHandle, long bufferBytesTotal, long readAheadBytes) {
+public record StreamingSettings(boolean enabled, long bufferBytesPerHandle, long bufferBytesTotal, long readAheadBytes,
+        boolean tailPrefetch) {
+
+    public StreamingSettings(boolean enabled, long bufferBytesPerHandle, long bufferBytesTotal, long readAheadBytes) {
+        this(enabled, bufferBytesPerHandle, bufferBytesTotal, readAheadBytes, true);
+    }
 
     static final long MiB = 1024L * 1024;
     public static final long MIN_PER_HANDLE = 8 * MiB;
@@ -24,15 +31,20 @@ public record StreamingSettings(boolean enabled, long bufferBytesPerHandle, long
     public static final long MIN_TOTAL = 32 * MiB;
     public static final long MAX_TOTAL = 1024 * MiB;
     public static final long MAX_READ_AHEAD = 64 * MiB;
-    public static final StreamingSettings DEFAULTS = new StreamingSettings(true, 64 * MiB, 256 * MiB, 16 * MiB);
+    public static final StreamingSettings DEFAULTS = new StreamingSettings(true, 64 * MiB, 256 * MiB, 16 * MiB, true);
 
     /** Validates; throws {@code invalid_request} for anything out of bounds or inconsistent. */
     public static StreamingSettings validated(boolean enabled, long perHandle, long total, long readAhead)
             throws ReadException {
+        return validated(enabled, perHandle, total, readAhead, true);
+    }
+
+    public static StreamingSettings validated(boolean enabled, long perHandle, long total, long readAhead,
+            boolean tailPrefetch) throws ReadException {
         if (perHandle < MIN_PER_HANDLE || perHandle > MAX_PER_HANDLE || total < MIN_TOTAL || total > MAX_TOTAL
                 || perHandle > total || readAhead < 0 || readAhead > MAX_READ_AHEAD || readAhead > perHandle / 2) {
             throw new ReadException("invalid_request", 400);
         }
-        return new StreamingSettings(enabled, perHandle, total, readAhead);
+        return new StreamingSettings(enabled, perHandle, total, readAhead, tailPrefetch);
     }
 }

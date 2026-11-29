@@ -338,6 +338,9 @@ public final class ChunkCache {
             if (!left) {
                 left = true;
                 if (progress != null) {
+                    if (progress.finishForCache()) {
+                        fetch.keepForCache = true; // asked again on leaving: read-ahead an app read from counts
+                    }
                     fetch.unlisten(progress);
                 }
                 fetch.leave();

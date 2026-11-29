@@ -63,6 +63,10 @@ export function StreamingMetrics({ streaming }: { streaming: StreamingApi }) {
           <dd>{formatSize(counters.bytesHeld)}</dd>
           <dt>Read-ahead pauses (provider limits)</dt>
           <dd>{counters.readAheadBackoffs}</dd>
+          <dt>Video ends fetched at open</dt>
+          <dd>{formatSize(counters.tailPrefetchBytes)}</dd>
+          <dt>Video ends fetched but not used</dt>
+          <dd>{formatSize(counters.tailPrefetchBytesWasted)}</dd>
         </dl>
       ) : (
         <p className="muted small">The local agent isn’t running, so there are no counters.</p>
@@ -84,7 +88,7 @@ function mibField(value: string): number {
 /** Settings: streaming on/off and its memory limits, validated against the agent's bounds. */
 export function StreamingSettingsPanel({ streaming }: { streaming: StreamingApi }) {
   const { state, setState } = useStreamingStatus(streaming);
-  const [draft, setDraft] = useState<{ enabled: boolean; perFile: string; total: string; ahead: string } | null>(null);
+  const [draft, setDraft] = useState<{ enabled: boolean; perFile: string; total: string; ahead: string; tail: boolean } | null>(null);
   const [message, setMessage] = useState<{ kind: 'info' | 'warn'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -101,13 +105,15 @@ export function StreamingSettingsPanel({ streaming }: { streaming: StreamingApi 
     enabled: saved.enabled,
     perFile: String(saved.bufferBytesPerHandle / MIB),
     total: String(saved.bufferBytesTotal / MIB),
-    ahead: String(saved.readAheadBytes / MIB)
+    ahead: String(saved.readAheadBytes / MIB),
+    tail: saved.tailPrefetch
   };
   const candidate = {
     enabled: form.enabled,
     bufferBytesPerHandle: mibField(form.perFile),
     bufferBytesTotal: mibField(form.total),
-    readAheadBytes: mibField(form.ahead)
+    readAheadBytes: mibField(form.ahead),
+    tailPrefetch: form.tail
   };
   const valid = isValidStreamingSettings(candidate);
   const b = STREAMING_BOUNDS;
@@ -155,6 +161,11 @@ export function StreamingSettingsPanel({ streaming }: { streaming: StreamingApi 
         Read ahead (MiB, 0 – {b.readAhead.max / MIB}, at most half the per-file memory; 0 = memory only)
       </label>
       <input id="streaming-ahead" className="input" inputMode="numeric" value={form.ahead} onChange={(e) => setDraft({ ...form, ahead: e.target.value.trim() })} />
+      <label className="checkbox">
+        <input type="checkbox" checked={form.tail} onChange={(e) => setDraft({ ...form, tail: e.target.checked })} /> Fetch the end
+        of a video when it’s opened (MP4, M4V, MOV; at most 1 MiB on Google Drive, one 4 MiB piece on Dropbox; helps videos whose
+        index is stored at the end)
+      </label>
       {!valid && (
         <p className="field-error" role="alert">
           Use whole MiB within the ranges shown; per-file memory can’t exceed the total, and read-ahead can’t exceed half of the

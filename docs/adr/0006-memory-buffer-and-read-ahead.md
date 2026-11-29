@@ -3,7 +3,7 @@
 Status: accepted (Batch 10.5). Amends ADR 0005 (mounted content reads) and the "no prefetching"
 rule. The persistent cache rules of ADR 0003 are unchanged. Amended by ADR 0007 (Batch 10.6): reads
 are answered from bytes as they arrive, and read-ahead starts on a read from offset 0 or after one
-tight continuation with a 1 MiB window that grows with consumption (section B below is the 10.5 rule).
+tight continuation with a 1 MiB window that grows with consumption (section B below is the 10.5 rule). Amended by ADR 0008 (Batch 10.7): Google buffers may be **shared between the open handles of the same file** — short-lived sharing for open handles, **not version-safe caching** (memory only, dropped with the last handle, keyed per generation/account/file/size/modified time and re-checked on every open, 60 s join window, at most 32, cleared on logout/disconnect/unmount/agent restart/credential loss) — and recognized videos get a bounded, once-per-open tail prefetch (setting, rate limited, cancelled on close).
 
 ## Context (measured, see [performance.md](../performance.md))
 

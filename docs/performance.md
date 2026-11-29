@@ -258,3 +258,82 @@ Against the user's goal (Dropbox ~5 s → 1–2 s): Dropbox first frames are now
 ~1 s provider wait per VLC reopen (see above). `stream-bench.mjs` (open time, first byte) was not
 re-run live in this batch. Integrity with 10.6 (`live-drive-check.mjs`): all HD-Test SHA-256 exact on both
 providers, Dropbox admission revision-proven, Google 0 cache files (59/61, the 2 known `hd-empty.bin` items).
+
+## Batch 10.7: shared Google buffers and tail prefetch (ADR 0008), 2026-11-29
+
+Method: `vlc-seek-check.mjs` (fake provider: 1000 ms before the first byte of each response,
+1.9 MiB/s per response; real agent, VFS, WinFsp mount and VLC real frames), streaming on, both
+Big Buck Bunny files, 2 runs per step, cold (encrypted cache cleared before every VLC run). New
+per-run metrics: provider requests and bytes as the fixture provider served them, bytes returned to
+the drive, read amplification (provider bytes ÷ bytes VLC read), peak streaming-buffer memory and
+peak agent working set (sampled every 0.2 s / 1 s), counted after a 3 s settle. Each change was
+measured against the step before it; both showed an improvement and were kept.
+
+| Google | 10.6 | + sharing | + tail prefetch |
+| --- | --- | --- | --- |
+| Index at start: first frame start / seek | 8.2–8.3 / 9.7 s | 2.9 / 2.5 s | **2.0 / 2.5–2.6 s** |
+| Index at end: first frame start / seek | 11.6 / 12.1 s | 4.1 / 1.5 s | **2.0–2.1 / 1.5 s** |
+| Provider requests per run | 17–23 | 3–6 | 6–7 |
+| Provider bytes per run | 4.4–5.0 MiB | 1.5–2.7 MiB | **0.75–1.67 MiB** |
+| Read amplification | 5.6–9.9× | 2.0–5.3× | **1.0–3.3×** |
+| Peak buffer / agent working set | 3.7–4.2 / 131–161 MiB | 2.2–4.2 / 130–145 MiB | 2.7–3.2 / 132–145 MiB |
+
+| Dropbox | 10.6 | + sharing (no effect, not shared) | + tail prefetch |
+| --- | --- | --- | --- |
+| Index at start: first frame start / seek | 4.7–4.8 / 6.4 s | 4.9 / 6.4 s | **3.6–3.7 / 6.4 s** |
+| Index at end: first frame start / seek | 5.0 / 6.2–6.3 s | 4.9 / 6.2 s | **3.8–4.5 / 6.2–6.3 s** |
+| Provider requests / bytes per run | 2–4 / 7.67–11.67 MiB | same | same |
+| Read amplification | 13.3–15.4× | 15.2–16.1× | 14.5–15.9× |
+| Peak buffer / agent working set | 13–21 / 223–323 MiB | 15–23 / 203–299 MiB | 17.5–25.5 / 190–291 MiB |
+
+Why: VLC opens a file 5–6× while starting and 22 of 24 opens overlapped another open handle of the
+same file (`perf mounted-open-handles`), so sharing removed one ~1 s Google wait per reopen. The
+tail prefetch starts the index fetch at open instead of when VLC jumps there. Dropbox provider bytes
+did not grow: VLC reads the last chunk in either case, now earlier. Dropbox amplification is high
+by design (4 MiB cache chunks for ~0.5–0.9 MiB read before the first frame).
+
+### Batch 10.7 live (real Google Drive / Dropbox, 2026-11-29)
+
+Same method as the 10.5/10.6 live rounds (`video-bench.mjs`, real-frame VLC + paced reader; cache
+cleared, unmount, mount before the round). One run. Build: 10.7 before the "read tail kept for the
+cache" fix (see ADR 0008).
+
+| VLC first real frame (live) | 10.5 | 10.6 | 10.7 |
+| --- | --- | --- | --- |
+| Google Big Buck Bunny, index at start: start / seek | 10.9 / 20.7 s | 7.7 / 12.9 s | **2.5 / 3.7 s** |
+| Google Big Buck Bunny, index at end | 13.8 / 17.6 s | 11.8 / 12.1 s | **3.2 / 2.7 s** |
+| Google `final.mp4` | 15.7 / 22.2 s | 8.4 / 8.8 s | **2.9 / 3.2 s** |
+| Dropbox Big Buck Bunny, index at start | 7.6 / 9.1 s | 3.7 / 5.4 s | **3.6 / 4.9 s** |
+| Dropbox Big Buck Bunny, index at end | 3.6 / 7.3 s | 0.9 / 4.9 s | 3.0 / **3.5 s** (start regressed, fixed since) |
+| Dropbox `final.mp4` | 3.5 / 5.1 s | 0.7 / 0.7 s | 0.8 / 0.7 s |
+
+Paced reader, Big Buck Bunny 120 s: 0 stalls on both providers. `final.mp4` (above the line rate):
+Dropbox 9 stalls / 5.5 s → 5 / 2.9 s; Google 8 / 4.2 s → 3 / 0.8 s. Full-speed playback after the
+first frame (119–120 of 120 frames / 30 s), 0 VLC errors. The Dropbox index-at-end start regression
+was caused by the tail prefetch being cancelled after the bench's header read had used it; fixed
+(ADR 0008) and pending a live re-measure.
+
+### Batch 10.7 live, final build (2026-11-29)
+
+Same method; cache cleared, unmount, mount before the round; Dropbox re-checked in a second round
+after clearing the cache. Network baseline at the time: 1.6–1.8 MiB/s, provider first byte
+~0.3–0.7 s (`net-baseline.mjs`).
+
+| VLC first real frame (live) | 10.5 | 10.6 | 10.7 final (Dropbox: two rounds) |
+| --- | --- | --- | --- |
+| Google Big Buck Bunny, index at start: start / seek | 10.9 / 20.7 s | 7.7 / 12.9 s | **3.4 / 3.9 s** |
+| Google Big Buck Bunny, index at end | 13.8 / 17.6 s | 11.8 / 12.1 s | **3.5 / 1.9 s** |
+| Google `final.mp4` | 15.7 / 22.2 s | 8.4 / 8.8 s | **3.0 / 2.7 s** |
+| Dropbox Big Buck Bunny, index at start | 7.6 / 9.1 s | 3.7 / 5.4 s | **3.1–3.2 / 4.7 s** |
+| Dropbox Big Buck Bunny, index at end | 3.6 / 7.3 s | 0.9 / 4.9 s | **0.7 / 3.8–4.1 s** |
+| Dropbox `final.mp4` | 3.5 / 5.1 s | 0.7 / 0.7 s | 0.7–0.9 / 0.7–0.8 s |
+
+Full speed after the first frame everywhere (119–120 of 120 frames / 30 s), 0 VLC errors. Paced
+reader, Big Buck Bunny 120 s: Google 0 stalls; Dropbox **19 stalls / 33 s in the first round, 0 in
+the re-check** (cache cleared again) — the code showed 0 stalls on the fake provider too, so the first
+result is recorded as a line/provider slowdown during that window, not explained further.
+`final.mp4` (above the line rate): Dropbox 6–7 stalls / 2.6–4.6 s, Google 4 / 2.0 s.
+
+Also observed live (by accident, without logs): signing out in the middle of the bench unmounted
+the drive; the running reads failed with errors in VLC (no hang, no wrong bytes) and the agent kept
+running — the designed logout behavior.

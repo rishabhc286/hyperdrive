@@ -129,9 +129,9 @@ export function parseCacheBudgetPayload(channel: string, args: unknown[]): { bud
   return { budgetBytes };
 }
 
-/** Exactly `[{ enabled, bufferBytesPerHandle, bufferBytesTotal, readAheadBytes }]` within the ADR 0006 bounds. */
+/** Exactly `[{ enabled, bufferBytesPerHandle, bufferBytesTotal, readAheadBytes, tailPrefetch }]` within the ADR 0006 bounds. */
 export function parseStreamingSettingsPayload(channel: string, args: unknown[]): StreamingSettingsView {
-  const payload = singleObject(channel, args, ['enabled', 'bufferBytesPerHandle', 'bufferBytesTotal', 'readAheadBytes']);
+  const payload = singleObject(channel, args, ['enabled', 'bufferBytesPerHandle', 'bufferBytesTotal', 'readAheadBytes', 'tailPrefetch']);
   if (!isValidStreamingSettings(payload)) throw new InvalidIpcPayloadError(channel);
   return payload;
 }

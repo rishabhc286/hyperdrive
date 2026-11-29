@@ -121,9 +121,24 @@ describe('storage IPC payload validation', () => {
   });
 
   it('accepts only streaming settings within the ADR 0006 bounds', () => {
-    const ok = { enabled: true, bufferBytesPerHandle: 64 * 1024 * 1024, bufferBytesTotal: 256 * 1024 * 1024, readAheadBytes: 16 * 1024 * 1024 };
+    const ok = {
+      enabled: true,
+      bufferBytesPerHandle: 64 * 1024 * 1024,
+      bufferBytesTotal: 256 * 1024 * 1024,
+      readAheadBytes: 16 * 1024 * 1024,
+      tailPrefetch: false
+    };
     expect(parseStreamingSettingsPayload('c', [ok])).toEqual(ok);
-    for (const bad of [{ ...ok, readAheadBytes: 64 * 1024 * 1024 }, { ...ok, bufferBytesTotal: 1 }, { ...ok, enabled: 1 }, { ...ok, extra: 1 }, {}]) {
+    const { tailPrefetch: _omitted, ...withoutTail } = ok;
+    for (const bad of [
+      { ...ok, readAheadBytes: 64 * 1024 * 1024 },
+      { ...ok, bufferBytesTotal: 1 },
+      { ...ok, enabled: 1 },
+      { ...ok, tailPrefetch: 'no' },
+      withoutTail,
+      { ...ok, extra: 1 },
+      {}
+    ]) {
       expect(() => parseStreamingSettingsPayload('c', [bad])).toThrow(InvalidIpcPayloadError);
     }
     expect(() => parseStreamingSettingsPayload('c', [ok, ok])).toThrow(InvalidIpcPayloadError);

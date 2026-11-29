@@ -76,39 +76,73 @@ public final class VfsReadService {
         final String fileId;
         final long size;
         final String revision;
+        /** Batch 10.7: the open's modified time (Google buffer sharing re-checks it; null = no sharing). */
+        final Instant modifiedAt;
         final Set<CancelToken> inFlight = new CopyOnWriteArraySet<>();
         volatile boolean closed;
         /** Batch 10.5: memory-only buffer of this handle (created on first buffered read). */
         private StreamBuffer stream;
+        /** Batch 10.7: this handle's own sequential state, also on a shared buffer. */
+        final StreamBuffer.Cursor cursor = new StreamBuffer.Cursor();
+        /** Batch 10.7: set when {@link #stream} is shared; the handle releases it instead of closing it. */
+        private SharedStreams sharedFrom;
+        /** Batch 10.7 tail prefetch: the listing showed an MP4-family video; done at most once per open. */
+        volatile boolean tailCandidate;
+        volatile boolean tailDone;
 
         Context(long generation, UUID accountId, CredentialRegistry.Provider provider, String fileId, long size,
-                String revision) {
+                String revision, Instant modifiedAt) {
             this.generation = generation;
             this.accountId = accountId;
             this.provider = provider;
             this.fileId = fileId;
             this.size = size;
             this.revision = revision;
+            this.modifiedAt = modifiedAt;
         }
 
         void end() {
+            end(false);
+        }
+
+        /** {@code otherHandlesOfFileOpen}: Batch 10.7, another open handle may still reuse a shared buffer. */
+        void end(boolean otherHandlesOfFileOpen) {
             closed = true;
             inFlight.forEach(CancelToken::cancel);
-            closeStream();
+            closeStream(otherHandlesOfFileOpen);
         }
 
 
-        synchronized StreamBuffer stream(java.util.function.Supplier<StreamBuffer> create) {
+        synchronized StreamBuffer stream(java.util.function.Supplier<StreamBuffer> create, SharedStreams shared,
+                java.util.function.BooleanSupplier sharing) {
             if (stream == null && !closed) {
-                stream = create.get();
+                if (shared != null && provider == CredentialRegistry.Provider.GOOGLE_DRIVE && modifiedAt != null
+                        && sharing.getAsBoolean()) {
+                    SharedStreams.Acquired a = shared.acquire(
+                            new SharedStreams.Key(generation, accountId, fileId, size, modifiedAt), create);
+                    stream = a.buffer();
+                    sharedFrom = a.shared() ? shared : null;
+                } else {
+                    stream = create.get();
+                }
             }
             return stream;
         }
 
         synchronized void closeStream() {
+            closeStream(false);
+        }
+
+        synchronized void closeStream(boolean otherHandlesOfFileOpen) {
             if (stream != null) {
-                stream.close();
+                if (sharedFrom != null) {
+                    stream.cancelAheadOf(cursor); // this handle's read-ahead / tail prefetch stops with it
+                    sharedFrom.release(stream, otherHandlesOfFileOpen); // the file's last handle closes it
+                } else {
+                    stream.close();
+                }
                 stream = null;
+                sharedFrom = null;
             }
         }
     }
@@ -124,6 +158,9 @@ public final class VfsReadService {
     private final MetadataSource metadata;
     /** Batch 10.6: metadata a listing or an earlier open just returned (30 s, per mount generation). */
     private final RecentMetadata recent;
+    /** Batch 10.7: short-lived sharing of Google stream buffers between open handles of one file. */
+    private final SharedStreams shared;
+    private volatile boolean shareGoogleBuffers = true;
     private final Clock clock;
     private final Map<String, Context> contexts = new ConcurrentHashMap<>();
     private final ScheduledExecutorService deadlines = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -157,6 +194,44 @@ public final class VfsReadService {
         this.metadata = metadata;
         this.clock = clock;
         this.recent = new RecentMetadata(clock);
+        this.shared = new SharedStreams(clock);
+        deadlines.scheduleWithFixedDelay(shared::sweep, 5, 5, TimeUnit.SECONDS);
+    }
+
+    /** Tests and measurements: turns Google buffer sharing off (default on). */
+    void shareGoogleBuffers(boolean on) {
+        this.shareGoogleBuffers = on;
+    }
+
+    /** Batch 10.7 tail prefetch: only files of at least this size (smaller ones are read whole anyway). */
+    static final long TAIL_MIN_SIZE = 8L * 1024 * 1024;
+    /** Fixed cap: Google the last 2 × 512 KiB blocks (≤ 1 MiB), Dropbox the last 4 MiB cache chunk. */
+    static final int TAIL_BLOCKS_GOOGLE = 2;
+    static final int TAIL_BLOCKS_DROPBOX = 1;
+
+    /**
+     * Once per open, on its first read: fetch the end of a recognized video (MP4 family, known size) so
+     * an index stored at the end is there when the player jumps to it. Off by setting; rate limited per
+     * file and account; read-ahead limits apply; cancelled when the handle closes.
+     */
+    private void maybePrefetchTail(Context context, StreamBuffer sb) {
+        if (context.tailDone || !context.tailCandidate || !pool.settings().tailPrefetch()) {
+            return;
+        }
+        context.tailDone = true;
+        if (pool.allowTail(context.accountId, context.generation + "/" + context.accountId + "/" + context.fileId)) {
+            sb.prefetchTail(context.cursor,
+                    context.provider == CredentialRegistry.Provider.DROPBOX ? TAIL_BLOCKS_DROPBOX : TAIL_BLOCKS_GOOGLE);
+        }
+    }
+
+    /** Batch 10.7: credentials for an account were cleared or lost: its shared buffers go. */
+    public void credentialsLost(UUID accountIdOrNull) {
+        if (accountIdOrNull == null) {
+            shared.clear();
+        } else {
+            shared.clearAccount(accountIdOrNull);
+        }
     }
 
     RecentMetadata recentMetadata() {
@@ -209,10 +284,15 @@ public final class VfsReadService {
             }
             String handle;
             String key;
-            Context context = new Context(mount.generation(), accountId, provider, fileId, meta.sizeBytes(), rev);
+            Context context = new Context(mount.generation(), accountId, provider, fileId, meta.sizeBytes(), rev,
+                    meta.modifiedAt());
+            context.tailCandidate = meta.sizeBytes() >= TAIL_MIN_SIZE && recent.tailHint(mount.generation(), accountId, fileId);
             synchronized (this) {
                 requireActive(mount);
                 long live = contexts.values().stream().filter(c -> c.generation == mount.generation()).count();
+                long sameFile = contexts.values().stream().filter(c -> c.generation == mount.generation()
+                        && c.accountId.equals(accountId) && c.fileId.equals(fileId) && !c.closed).count();
+                perf.accept("perf mounted-open-handles sameFileOpen=" + sameFile);
                 if (live >= MAX_OPEN) {
                     throw new ReadException("too_many_open_files", 503);
                 }
@@ -277,13 +357,14 @@ public final class VfsReadService {
                                 // An early answer's fetch finished afterwards: count its bytes now (10.6).
                                 providerBytes.addAndGet(lateProvider);
                                 cacheBytes.addAndGet(lateCache);
-                            }));
+                            }), shared, () -> shareGoogleBuffers);
                     if (sb == null) {
                         throw new ReadException("cancelled", 409);
                     }
                     StreamBuffer.Served served;
                     try {
-                        served = sb.read(offset, (int) length, cancel);
+                        maybePrefetchTail(context, sb);
+                        served = sb.read(context.cursor, offset, (int) length, cancel);
                     } catch (ReadException e) {
                         if (cancel.isCancelled() && timedOut.get()) {
                             throw new ReadException("timeout", 504);
@@ -373,7 +454,12 @@ public final class VfsReadService {
             return false;
         }
         contexts.remove(hash(handle), context);
-        context.end();
+        boolean others = contexts.values().stream().anyMatch(c -> !c.closed && c.generation == context.generation
+                && c.accountId.equals(context.accountId) && c.fileId.equals(context.fileId));
+        context.end(others);
+        if (!others) {
+            shared.fileClosed(context.generation, context.accountId, context.fileId);
+        }
         return true;
     }
 
@@ -393,6 +479,7 @@ public final class VfsReadService {
     /** Unmount, new mount, logout or agent exit: every context ends. */
     public synchronized int dropAll() {
         recent.clear();
+        shared.clear();
         reads.cancelOrphanFills();
         int n = contexts.size();
         contexts.values().forEach(Context::end);
@@ -405,6 +492,7 @@ public final class VfsReadService {
         pool.forget(accountId);
         recent.forgetAccount(accountId);
         reads.cancelOrphanFills();
+        shared.clearAccount(accountId);
         int n = 0;
         for (Map.Entry<String, Context> e : contexts.entrySet()) {
             if (e.getValue().accountId.equals(accountId)) {
@@ -464,6 +552,7 @@ public final class VfsReadService {
         openMetadata.put("reused", recent.reused.get());
         openMetadata.put("backendLookups", recent.lookups.get());
         out.put("openMetadata", openMetadata);
+        out.put("sharedGoogleBuffers", shared.stats());
         return out;
     }
 

@@ -33,7 +33,17 @@ final class RecentMetadata {
     private record Key(long generation, UUID accountId, String fileId) {
     }
 
-    private record Item(MetadataSource.FileMeta meta, Instant expiresAt) {
+    /** {@code tailHint}: Batch 10.7, the listed name had an MP4-family extension (the name is not kept). */
+    private record Item(MetadataSource.FileMeta meta, Instant expiresAt, boolean tailHint) {
+    }
+
+    /** MP4 family: the index ("moov") is often at the end of the file. */
+    static boolean mp4Family(String name) {
+        if (name == null) {
+            return false;
+        }
+        String n = name.toLowerCase(java.util.Locale.ROOT);
+        return n.endsWith(".mp4") || n.endsWith(".m4v") || n.endsWith(".mov");
     }
 
     private final Clock clock;
@@ -72,14 +82,15 @@ final class RecentMetadata {
                 continue; // older backend without the open fields: nothing to reuse
             }
             put(gen, accountId, new MetadataSource.FileMeta(e.id(), provider, e.kind(), e.sizeBytes(), e.providerRevision(),
-                    e.canDownload()));
+                    e.canDownload(), e.modifiedAt()), mp4Family(e.name()));
         }
     }
 
     /** From the backend's single-file lookup (a later open of the same file reuses it). */
     synchronized void fetched(long gen, UUID accountId, MetadataSource.FileMeta meta) {
         if (adopt(gen)) {
-            put(gen, accountId, meta);
+            Item old = items.get(new Key(gen, accountId, meta.id()));
+            put(gen, accountId, meta, old != null && old.tailHint); // keep what the listing said about the type
         }
     }
 
@@ -101,6 +112,12 @@ final class RecentMetadata {
         return item.meta;
     }
 
+    /** Batch 10.7: whether this mount's recent listing showed the file as an MP4-family video. */
+    synchronized boolean tailHint(long gen, UUID accountId, String fileId) {
+        Item item = gen == generation ? items.get(new Key(gen, accountId, fileId)) : null;
+        return item != null && item.tailHint && clock.instant().isBefore(item.expiresAt);
+    }
+
     synchronized void forget(long gen, UUID accountId, String fileId) {
         items.remove(new Key(gen, accountId, fileId));
     }
@@ -119,7 +136,7 @@ final class RecentMetadata {
         return items.size();
     }
 
-    private void put(long gen, UUID accountId, MetadataSource.FileMeta m) {
+    private void put(long gen, UUID accountId, MetadataSource.FileMeta m, boolean tailHint) {
         if (m == null || m.id() == null || !"FILE".equals(m.kind()) || !m.canDownload() || m.sizeBytes() == null
                 || m.sizeBytes() < 0 || ("DROPBOX".equals(m.provider()) && m.providerRevision() == null)) {
             return;
@@ -129,7 +146,7 @@ final class RecentMetadata {
         }
         Key key = new Key(gen, accountId, m.id());
         items.remove(key); // re-insert: newest last
-        items.put(key, new Item(m, clock.instant().plus(TTL)));
+        items.put(key, new Item(m, clock.instant().plus(TTL), tailHint));
         if (items.size() > MAX_ENTRIES) {
             Instant now = clock.instant();
             items.values().removeIf(i -> !now.isBefore(i.expiresAt));

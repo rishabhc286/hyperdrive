@@ -11,13 +11,16 @@ export interface StreamingSettingsView {
   readonly bufferBytesPerHandle: number;
   readonly bufferBytesTotal: number;
   readonly readAheadBytes: number;
+  /** Batch 10.7: fetch the end of an MP4-family video once per open (small fixed cap). */
+  readonly tailPrefetch: boolean;
 }
 
 export const DEFAULT_STREAMING_SETTINGS: StreamingSettingsView = {
   enabled: true,
   bufferBytesPerHandle: 64 * MIB,
   bufferBytesTotal: 256 * MIB,
-  readAheadBytes: 16 * MIB
+  readAheadBytes: 16 * MIB,
+  tailPrefetch: true
 };
 
 export const STREAMING_BOUNDS = {
@@ -31,11 +34,12 @@ export function isValidStreamingSettings(value: unknown): value is StreamingSett
   if (typeof value !== 'object' || value === null) return false;
   const v = value as Record<string, unknown>;
   const keys = Object.keys(v).sort().join(',');
-  if (keys !== 'bufferBytesPerHandle,bufferBytesTotal,enabled,readAheadBytes') return false;
-  const { enabled, bufferBytesPerHandle: h, bufferBytesTotal: t, readAheadBytes: r } = v;
+  if (keys !== 'bufferBytesPerHandle,bufferBytesTotal,enabled,readAheadBytes,tailPrefetch') return false;
+  const { enabled, bufferBytesPerHandle: h, bufferBytesTotal: t, readAheadBytes: r, tailPrefetch } = v;
   const int = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n);
   return (
     typeof enabled === 'boolean' &&
+    typeof tailPrefetch === 'boolean' &&
     int(h) &&
     int(t) &&
     int(r) &&
@@ -50,6 +54,16 @@ export function isValidStreamingSettings(value: unknown): value is StreamingSett
   );
 }
 
+/** Settings saved before Batch 10.7 have no tailPrefetch: they keep their values with the default (on). */
+export function normalizeStoredStreamingSettings(value: unknown): StreamingSettingsView | null {
+  if (isValidStreamingSettings(value)) return value;
+  if (typeof value === 'object' && value !== null && !('tailPrefetch' in value)) {
+    const upgraded = { ...(value as Record<string, unknown>), tailPrefetch: true };
+    if (isValidStreamingSettings(upgraded)) return upgraded;
+  }
+  return null;
+}
+
 /** Agent process lifetime counters (reset when the agent restarts). */
 export interface StreamingCounters {
   /** Bytes the drive asked for while streaming was on. */
@@ -62,6 +76,9 @@ export interface StreamingCounters {
   /** Memory held right now by all buffers. */
   readonly bytesHeld: number;
   readonly readAheadBackoffs: number;
+  /** Batch 10.7: fetched by tail prefetch, and of that dropped unread. */
+  readonly tailPrefetchBytes: number;
+  readonly tailPrefetchBytesWasted: number;
 }
 
 export interface StreamingStatusView {

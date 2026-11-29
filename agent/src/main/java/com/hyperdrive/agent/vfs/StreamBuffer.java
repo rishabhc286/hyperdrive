@@ -85,6 +85,10 @@ final class StreamBuffer {
         final long start;
         final int length;
         final boolean ahead;
+        /** Batch 10.7: the cursor whose read-ahead created this block (null for foreground blocks). */
+        Cursor owner;
+        /** Batch 10.7: fetched by tail prefetch (counted separately). */
+        boolean tail;
         CancelToken cancel;
         byte[] array;
         int arrayOffset;
@@ -120,11 +124,20 @@ final class StreamBuffer {
     private final LateBytes late;
     private final TreeMap<Long, Block> blocks = new TreeMap<>();
     private long held;
-    private long lastEnd = -1;
-    private long runStart = -1;
-    private long runBytes;
-    private int tight;
-    private int streak;
+    /**
+     * Batch 10.7: one reader's sequential state. Each open handle has its own, also when several
+     * handles share this buffer (a seek by one never cancels another's read-ahead).
+     */
+    static final class Cursor {
+        long lastEnd = -1;
+        long runStart = -1;
+        long runBytes;
+        int tight;
+        int streak;
+    }
+
+    /** The cursor of a buffer used by one handle only (and of direct calls in tests). */
+    private final Cursor own = new Cursor();
     private int aheadGroups;
     private long useClock;
     private boolean closed;
@@ -144,6 +157,11 @@ final class StreamBuffer {
     }
 
     Served read(long offset, int length, CancelToken cancel) throws ReadException {
+        return read(own, offset, length, cancel);
+    }
+
+    /** Batch 10.7: a read by the handle owning {@code cursor} (shared buffers: one cursor per handle). */
+    Served read(Cursor cursor, long offset, int length, CancelToken cancel) throws ReadException {
         if (offset >= size) {
             return new Served(new byte[0], 0, true, 0, 0, 0);
         }
@@ -161,7 +179,7 @@ final class StreamBuffer {
             if (broken != null) {
                 throw broken;
             }
-            window = notePattern(offset, end);
+            window = notePattern(cursor, offset, end);
             for (long i = offset / unit; i <= (end - 1) / unit; i++) {
                 Block b = blocks.get(i);
                 if (b == null) {
@@ -215,7 +233,7 @@ final class StreamBuffer {
                 }
             }
             if (window > 0) {
-                scheduleReadAhead(end, window);
+                scheduleReadAhead(cursor, end, window);
             }
             byte[] out = new byte[want];
             long provider = 0;
@@ -298,45 +316,46 @@ final class StreamBuffer {
      * {@link #AHEAD_GROWTH} x the bytes it has consumed, capped by the setting. On a seek away the run
      * restarts and read-ahead outside the new position is cancelled.
      */
-    private long notePattern(long offset, long end) {
-        boolean continues = lastEnd >= 0 && offset >= lastEnd - SEQ_BACK && offset <= lastEnd + SEQ_GAP;
+    private long notePattern(Cursor c, long offset, long end) {
+        boolean continues = c.lastEnd >= 0 && offset >= c.lastEnd - SEQ_BACK && offset <= c.lastEnd + SEQ_GAP;
         if (continues) {
-            streak++;
-            if (offset >= lastEnd - SEQ_BACK && offset <= lastEnd + SEQ_TIGHT) {
-                tight++;
+            c.streak++;
+            if (offset >= c.lastEnd - SEQ_BACK && offset <= c.lastEnd + SEQ_TIGHT) {
+                c.tight++;
             }
             // Only new bytes count as consumption (re-reads and skipped gaps don't grow the window).
-            runBytes += Math.max(0, end - Math.max(offset, lastEnd));
-            lastEnd = Math.max(lastEnd, end);
+            c.runBytes += Math.max(0, end - Math.max(offset, c.lastEnd));
+            c.lastEnd = Math.max(c.lastEnd, end);
         } else {
-            streak = 0;
-            tight = 0;
-            if (lastEnd >= 0) {
-                cancelAheadOutside(offset);
+            c.streak = 0;
+            c.tight = 0;
+            if (c.lastEnd >= 0) {
+                cancelAheadOutside(c, offset);
             }
-            runStart = offset;
-            runBytes = end - offset;
-            lastEnd = end;
+            c.runStart = offset;
+            c.runBytes = end - offset;
+            c.lastEnd = end;
         }
         long max = pool.settings().readAheadBytes();
         // Starts: a file read from its beginning, one tight continuation, or the 10.5 rule (two continuations).
-        if (max <= 0 || !(runStart == 0 || tight >= 1 || streak >= 2)) {
+        if (max <= 0 || !(c.runStart == 0 || c.tight >= 1 || c.streak >= 2)) {
             return 0;
         }
-        long grown = runBytes > (max - INITIAL_AHEAD) / AHEAD_GROWTH ? max : INITIAL_AHEAD + AHEAD_GROWTH * runBytes;
+        long grown = c.runBytes > (max - INITIAL_AHEAD) / AHEAD_GROWTH ? max : INITIAL_AHEAD + AHEAD_GROWTH * c.runBytes;
         return Math.min(max, grown);
     }
 
-    private void cancelAheadOutside(long offset) {
+    private void cancelAheadOutside(Cursor c, long offset) {
         long windowEnd = offset + pool.settings().readAheadBytes() + unit;
         for (Block b : new ArrayList<>(blocks.values())) {
-            if (b.ahead && !b.ready && b.cancel != null && (b.start + b.length <= offset || b.start >= windowEnd)) {
+            if (b.ahead && b.owner == c && !b.ready && b.cancel != null
+                    && (b.start + b.length <= offset || b.start >= windowEnd)) {
                 b.cancel.cancel();
             }
         }
     }
 
-    private void scheduleReadAhead(long from, long window) {
+    private void scheduleReadAhead(Cursor cursor, long from, long window) {
         if (window <= 0 || pool.backingOff(account)) {
             return;
         }
@@ -374,6 +393,7 @@ final class StreamBuffer {
                     if (b == null) {
                         break;
                     }
+                    b.owner = cursor;
                     b.cancel = token;
                     group.add(b);
                     bytes += b.length;
@@ -388,6 +408,12 @@ final class StreamBuffer {
             }
         }
         for (List<Block> group : toFetch) {
+            submitAhead(group);
+        }
+    }
+
+    private void submitAhead(List<Block> group) {
+        {
             CancelToken token = group.get(0).cancel;
             try {
                 pool.aheadExecutor.submit(() -> {
@@ -429,7 +455,14 @@ final class StreamBuffer {
         ReadProgress progress = new ReadProgress() {
             @Override
             public boolean finishForCache() {
-                return !ahead; // an application is reading this block: let its chunk reach the cache
+                // An application is reading this block (a foreground fetch, or read-ahead/tail it has
+                // already read from): let its chunk reach the cache. Unread read-ahead stops at once.
+                if (!ahead) {
+                    return true;
+                }
+                synchronized (StreamBuffer.this) {
+                    return group.stream().anyMatch(b -> b.used);
+                }
             }
 
             @Override
@@ -488,6 +521,14 @@ final class StreamBuffer {
             if (ahead) {
                 pool.readAheadBytesFetched.addAndGet(length);
                 pool.readAheadRequests.incrementAndGet();
+                if (group.get(0).tail) {
+                    pool.tailPrefetchRequests.incrementAndGet();
+                    pool.tailPrefetchBytes.addAndGet(length);
+                }
+                // Batch 10.7: read-ahead and tail bytes count in the drive's provider/cache byte counters too.
+                lateBytes = true;
+                lateProvider = r.providerBytes();
+                lateCache = r.cacheBytes();
             }
         } catch (ReadException e) {
             synchronized (this) {
@@ -654,6 +695,9 @@ final class StreamBuffer {
         pool.release(b.length);
         if (b.ahead && !b.used) {
             pool.readAheadBytesWasted.addAndGet(b.length);
+            if (b.tail && b.ready) {
+                pool.tailPrefetchBytesWasted.addAndGet(b.length);
+            }
         }
         if (zero && b.array != null) {
             Arrays.fill(b.array, b.arrayOffset, Math.min(b.array.length, b.arrayOffset + b.length), (byte) 0);
@@ -668,6 +712,62 @@ final class StreamBuffer {
                 b.cancel.cancel();
             }
             drop(b, true);
+        }
+    }
+
+    /**
+     * Batch 10.7 tail prefetch: fetches the last {@code maxBlocks} blocks (index-at-end videos) ahead,
+     * once, as read-ahead owned by {@code cursor} (cancelled when that handle closes). Within the
+     * read-ahead limits; nothing if those blocks are already there, the account backs off or no slot.
+     */
+    boolean prefetchTail(Cursor cursor, int maxBlocks) {
+        List<Block> group = new ArrayList<>();
+        synchronized (this) {
+            if (closed || broken != null || pool.backingOff(account) || aheadGroups >= StreamPool.MAX_AHEAD_PER_HANDLE) {
+                return false;
+            }
+            long last = (size - 1) / unit;
+            long first = Math.max(0, last - maxBlocks + 1);
+            boolean missing = false;
+            for (long i = first; i <= last; i++) {
+                missing |= !blocks.containsKey(i);
+            }
+            if (!missing || !pool.acquireAhead(account)) {
+                return false;
+            }
+            CancelToken token = new CancelToken();
+            for (long i = first; i <= last; i++) {
+                if (blocks.containsKey(i)) {
+                    if (!group.isEmpty()) {
+                        break; // one contiguous request only
+                    }
+                    continue;
+                }
+                Block b = newBlock(i, true);
+                if (b == null) {
+                    break;
+                }
+                b.owner = cursor;
+                b.tail = true;
+                b.cancel = token;
+                group.add(b);
+            }
+            if (group.isEmpty()) {
+                pool.releaseAhead(account);
+                return false;
+            }
+            aheadGroups++;
+        }
+        submitAhead(group);
+        return true;
+    }
+
+    /** Batch 10.7: a handle leaves a shared buffer: read-ahead it started (incl. tail) is cancelled. */
+    synchronized void cancelAheadOf(Cursor cursor) {
+        for (Block b : new ArrayList<>(blocks.values())) {
+            if (b.ahead && b.owner == cursor && !b.ready && b.cancel != null) {
+                b.cancel.cancel();
+            }
         }
     }
 
@@ -686,6 +786,6 @@ final class StreamBuffer {
     }
 
     synchronized Map<String, Long> debugState() {
-        return Map.of("blocks", (long) blocks.size(), "held", held, "aheadGroups", (long) aheadGroups, "streak", (long) streak);
+        return Map.of("blocks", (long) blocks.size(), "held", held, "aheadGroups", (long) aheadGroups, "streak", (long) own.streak);
     }
 }

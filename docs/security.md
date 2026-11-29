@@ -386,6 +386,17 @@ Windows users and offline disk access, **not** against software running as the s
 - Abuse limits: bounded memory, bounded read-ahead concurrency, no read-ahead for random access or
   past EOF, account back-off honoring Retry-After, no read-ahead retries.
 
+## Shared Google buffers and tail prefetch (Batch 10.7, ADR 0008)
+
+- **Shared buffers are not a cache:** plaintext stays in the agent heap, only while at least one
+  handle of that file is open, never across mount generations (users), accounts or files, and never
+  handed to an open whose size or modified time differ. ≤ 32 shared buffers, within the existing
+  byte limits; cleared on logout, disconnect, unmount, agent restart and credential loss.
+- **Tail prefetch:** fetches at most 1 MiB (Google) or one 4 MiB chunk (Dropbox, cached under the
+  unchanged revision-proof rules) once per open of a recognized video; rate limited per file and
+  account; cancelled on close; can be switched off in Settings. The type is derived from the listed
+  extension; names are not stored or logged.
+
 ## Faster open and first bytes (Batch 10.6, ADR 0007)
 
 - **Metadata reuse at open:** the agent keeps the backend's own owner-checked listing values

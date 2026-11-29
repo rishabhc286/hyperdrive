@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { readdir } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { basename, resolve } from 'node:path';
-import { DRIVE, BOX, checker, freeLetter, mountAndPump, sleep, startAgent, startBackend, startVfs } from './lib/fixture-harness.mjs';
+import { DRIVE, BOX, checker, freeLetter, mountAndPump, sleep, startAgent, startBackend, startVfs, workingSet } from './lib/fixture-harness.mjs';
 
 const agentDir = resolve(process.argv[2] ?? 'agent');
 const exe = resolve(process.argv[3] ?? 'vfs/build/hyperdrive-vfs.exe');
@@ -62,6 +62,39 @@ function firstPicture(path, startTime, limitS = Number(process.env.HD_LIMIT ?? 1
   });
 }
 
+/**
+ * Batch 10.7 metrics around one VLC run: provider requests/bytes as the fixture provider served them,
+ * bytes the agent returned to the drive, read amplification, peak streaming-buffer memory and peak
+ * agent working set (sampled), after a short settle for fetches that finish after VLC exits.
+ */
+async function measured(label, run) {
+  const MiB = 1024 * 1024;
+  const fx0 = await agent.providerStats();
+  const st0 = await agent.stats();
+  let peakBuf = 0;
+  let peakWs = 0;
+  let sampling = true;
+  const sampler = (async () => {
+    let i = 0;
+    while (sampling) {
+      const st = await agent.stats().catch(() => null);
+      if (st?.streaming) peakBuf = Math.max(peakBuf, st.streaming.bytesHeld);
+      if (i++ % 5 === 0) peakWs = Math.max(peakWs, (await workingSet(agent.proc.pid)) ?? 0);
+      await sleep(200);
+    }
+  })();
+  const result = await run();
+  await sleep(3000);
+  sampling = false;
+  await sampler;
+  const fx1 = await agent.providerStats();
+  const st1 = await agent.stats();
+  const served = fx1.bytesServed - fx0.bytesServed;
+  const returned = st1.bytesReturned - st0.bytesReturned;
+  console.log(`METRIC ${label}: firstFrame=${result ?? 'none'} s providerRequests=${fx1.contentRequests - fx0.contentRequests} providerMiB=${(served / MiB).toFixed(2)} returnedMiB=${(returned / MiB).toFixed(2)} amplification=${returned ? (served / returned).toFixed(2) : 'n/a'} opens=${st1.opens - st0.opens} peakBufferMiB=${(peakBuf / MiB).toFixed(1)} peakAgentWorkingSetMiB=${(peakWs / MiB).toFixed(0)}`);
+  return result;
+}
+
 const backend = await startBackend(FILES);
 const agent = await startAgent(agentDir, FILES, tokens, { network: { latencyMs: Number(process.env.HD_LATENCY ?? 1000), bytesPerSecond: Number(process.env.HD_BPS ?? Math.round(1.9 * 1024 * 1024)) }, logLevel: process.env.HD_LOG ?? 'INFO' });
 const state = await mountAndPump(agent, backend, tokens);
@@ -76,9 +109,9 @@ for (const mode of modes) {
     const path = `${letter}:\\${root[f.account === BOX ? 0 : 1]}\\${f.name}`;
     // Dropbox: clear the persistent cache so every run is cold.
     await agent.admin('/local/v1/cache/clear', {}).catch(() => undefined);
-    const start = await firstPicture(path, 0);
+    const start = await measured(`${f.provider} ${mode} start`, () => firstPicture(path, 0));
     await agent.admin('/local/v1/cache/clear', {}).catch(() => undefined);
-    const seeked = await firstPicture(path, seek);
+    const seeked = await measured(`${f.provider} ${mode} seek`, () => firstPicture(path, seek));
     console.log(`INFO ${f.provider} streaming ${mode}: first picture from start ${start ?? 'none'} s, after --start-time=${seek} ${seeked ?? 'none'} s`);
     check(`${f.provider} streaming ${mode}: VLC shows a picture from the start`, start !== null);
     check(`${f.provider} streaming ${mode}: VLC shows a picture after a seek`, seeked !== null);

@@ -298,3 +298,7 @@ stored only after it is complete and `Dropbox-API-Result` proved the revision; a
 fails after its prefix is never stored. A chunk an application started reading keeps downloading
 after its last reader left (≤ 2 at a time, counter `orphanFills`), so a player's reopen finds it in
 flight or in the cache; unmount, disconnect and logout cancel such fetches.
+
+Batch 10.7 (ADR 0008): the Dropbox tail prefetch of a recognized video fetches the file's last
+4 MiB chunk through the same admission path (stored only with revision proof). Shared Google buffers
+are memory only and are not part of this cache.

@@ -367,7 +367,7 @@ class StreamBufferTest {
     // --- Batch 10.6: early answers and early, growing read-ahead ---------------------------------
 
     /** Reports a validated prefix of each fetch at once, then finishes only when released (or fails). */
-    static final class Progressive implements StreamBuffer.Fetcher {
+    static class Progressive implements StreamBuffer.Fetcher {
         final long size;
         final int prefix;
         final List<long[]> fetches = new CopyOnWriteArrayList<>();
@@ -589,6 +589,91 @@ class StreamBufferTest {
         }
         assertThat(p.fetches.size()).isGreaterThanOrEqualTo(2);
         assertThat(p.fetches.get(1)[0]).isEqualTo(4L * MiB);
+        b.close();
+    }
+
+    @Test
+    void onSharedBufferEachHandleKeepsItsOwnPatternAndASeekByOneNeverCancelsTheOthersReadAhead() throws Exception {
+        long size = 256L * MiB;
+        Fake f = new Fake(size);
+        f.latencyMs = 300; // read-ahead stays in flight long enough to observe
+        StreamBuffer b = new StreamBuffer(pool, account, size, UNIT, f);
+        StreamBuffer.Cursor streaming = new StreamBuffer.Cursor();
+        StreamBuffer.Cursor seeking = new StreamBuffer.Cursor();
+        for (int i = 0; i < 3; i++) {
+            assertThat(b.read(streaming, i * 64L * KiB, 64 * KiB, new CancelToken()).data())
+                    .isEqualTo(expected(i * 64L * KiB, 64 * KiB));
+        }
+        long aheadBefore = pool.readAheadRequests.get() + pool.aheadInFlight.get();
+        assertThat(aheadBefore).isPositive();
+        // The other handle reads far away twice (a seek for it): the streaming handle's read-ahead stays.
+        b.read(seeking, 100L * MiB, 4 * KiB, new CancelToken());
+        b.read(seeking, 200L * MiB, 4 * KiB, new CancelToken());
+        waitIdle(f);
+        assertThat(pool.readAheadBytesWasted.get()).as("nothing of the streaming handle's read-ahead was cancelled").isZero();
+        // And the streaming handle continues from its own position, served from memory.
+        StreamBuffer.Served next = b.read(streaming, 192L * KiB, 64 * KiB, new CancelToken());
+        assertThat(next.data()).isEqualTo(expected(192L * KiB, 64 * KiB));
+        assertThat(next.bufferBytes()).isEqualTo(64L * KiB);
+        b.close();
+        assertThat(pool.bytesHeld.get()).isZero();
+    }
+
+    @Test
+    void aTailPrefetchIsCancelledWhenItsHandleLeavesOrTheBufferClosesAndLeavesNothingBehind() throws Exception {
+        long size = 64L * MiB;
+        Fake f = new Fake(size);
+        f.gate = new CountDownLatch(1); // the "provider" holds every response
+        StreamBuffer b = new StreamBuffer(pool, account, size, UNIT, f);
+        StreamBuffer.Cursor first = new StreamBuffer.Cursor();
+        assertThat(b.prefetchTail(first, 2)).isTrue();
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (f.inFlight.get() == 0 && System.nanoTime() < until) {
+            Thread.sleep(5);
+        }
+        assertThat(f.fetches).hasSize(1);
+        assertThat(f.fetches.get(0)[0] + f.fetches.get(0)[1]).as("the file's last bytes").isEqualTo(size);
+        assertThat(f.fetches.get(0)[1]).as("fixed cap: 2 blocks").isEqualTo(2L * UNIT);
+        assertThat(b.prefetchTail(first, 2)).as("already in flight: not again").isFalse();
+        b.cancelAheadOf(first); // that handle closed (other handles may keep the shared buffer)
+        waitIdle(f);
+        assertThat(pool.aheadInFlight.get()).isZero();
+
+        StreamBuffer c = new StreamBuffer(pool, account, size, UNIT, f);
+        assertThat(c.prefetchTail(new StreamBuffer.Cursor(), 2)).isTrue();
+        c.close();
+        waitIdle(f);
+        f.gate.countDown();
+        assertThat(pool.aheadInFlight.get()).isZero();
+        b.close();
+        assertThat(pool.bytesHeld.get()).isZero();
+        assertThat(pool.tailPrefetchRequests.get()).as("nothing completed").isZero();
+    }
+
+    @Test
+    void readAheadOrTailAnApplicationHasReadFromAsksToFinishIntoTheCacheUnreadReadAheadDoesNot() throws Exception {
+        long size = 16L * MiB;
+        java.util.List<com.hyperdrive.agent.read.ReadProgress> seen = new CopyOnWriteArrayList<>();
+        Progressive p = new Progressive(size, 256 * KiB) {
+            @Override
+            public ReadService.ReadResult fetch(long offset, int length, CancelToken cancel,
+                    com.hyperdrive.agent.read.ReadProgress progress) throws ReadException {
+                seen.add(progress);
+                return super.fetch(offset, length, cancel, progress);
+            }
+        };
+        StreamBuffer b = new StreamBuffer(pool, account, size, 4 * MiB, p);
+        assertThat(b.prefetchTail(new StreamBuffer.Cursor(), 1)).isTrue();
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (seen.isEmpty() && System.nanoTime() < until) {
+            Thread.sleep(5);
+        }
+        assertThat(seen.get(0).finishForCache()).as("unread tail: may be cancelled").isFalse();
+        // The application reads its index from the arriving tail block...
+        long tailBlock = size - 4L * MiB; // the last 4 MiB block; its first 256 KiB have arrived
+        assertThat(b.read(tailBlock + 1000, 4096, new CancelToken()).data()).isEqualTo(expected(tailBlock + 1000, 4096));
+        assertThat(seen.get(0).finishForCache()).as("...now it counts as an application read").isTrue();
+        p.finish.countDown();
         b.close();
     }
 }

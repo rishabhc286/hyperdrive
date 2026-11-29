@@ -319,6 +319,20 @@ executors, per-account back-off, counters); design in ADR 0006, numbers in docs/
 - DEBUG log lines `perf provider-request …` / `perf mounted-read …` (timings, sizes, provider,
   HTTP version; never ids, names, tokens or contents) for measurements. Off at the default INFO level.
 
+## Shared Google buffers and tail prefetch (Batch 10.7, ADR 0008)
+
+- `vfs/SharedStreams`: reference-counted Google stream buffers per (generation, account, file id,
+  size, modified time), 60 s join window, ≤ 32; `StreamBuffer.Cursor` keeps each handle's sequential
+  state. `GET /local/v1/vfs/status` → `reads.sharedGoogleBuffers`: `sharedBuffers`, `created`,
+  `joins`, `discardedOnMismatch`, `refusedOverCap`.
+- Tail prefetch: `StreamBuffer.prefetchTail`, triggered once per open by `VfsReadService`; settings
+  route `POST /local/v1/vfs/streaming` accepts optional `tailPrefetch` (boolean, absent = on).
+  Counters in `reads.streaming`: `tailPrefetch`, `tailPrefetchRequests`, `tailPrefetchBytes`,
+  `tailPrefetchBytesWasted`, `tailPrefetchRateLimited`.
+- `GET /local/v1/vfs/status` → `provider`: `responses`, `bodyBytes` (every provider body byte,
+  counted at the source). Read-ahead and tail bytes now also count in `reads.providerBytes`.
+- DEBUG `perf mounted-open-handles sameFileOpen=N` (no ids).
+
 ## Faster open and first bytes (Batch 10.6, ADR 0007)
 
 - `vfs/RecentMetadata`: complete file entries from this mount's listings and opens, 30 s, per

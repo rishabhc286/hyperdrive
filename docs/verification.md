@@ -295,3 +295,15 @@ pane, drag-out), and the 7-day Testing-mode reconnect.
 | Live paced reader with 10.6 | **Passed live** (Big Buck Bunny 0 stalls on both providers) |
 | Live SHA-256 integrity of HD-Test files with 10.6 (`live-drive-check.mjs`): 61 checks, 25 SHA-256 checks exact, Dropbox chunks admitted only with revision proof, Google 0 cache files | **Passed live** (59/61; the 2 failures are the known missing Dropbox `hd-empty.bin` test file) |
 | Live `stream-bench.mjs` (open time, first byte) with 10.6 | **Not executed** in this batch |
+
+## Batch 10.7 shared Google buffers and tail prefetch (2026-11-29)
+
+| Check | Result |
+| --- | --- |
+| Sharing rules: key per generation/account/file/size/modified time, re-check on open, join window, count cap, last-handle drop, idle sweep, logout/disconnect/unmount/credential-loss clearing | **Passed with mocks only** (SharedGoogleBuffersTest 5) |
+| Tail prefetch: types from listing, size floor, once per open, caps, rate limits, setting, cancel on close, read tail kept for the cache | **Passed with mocks only** (TailPrefetchTest 3, StreamBufferTest +4, ChunkCacheTest +1) |
+| Settings route (optional `tailPrefetch`), desktop setting + migration of saved settings | **Passed with mocks only** (VfsContentApiTest, desktop 309) |
+| Real WinFsp mount, fixture provider: fixture, agent-mount, content, app-compat, key-protection (real DPAPI), reliability, stream bench, VLC real-frame | **Passed with fixture only** (see progress.md for the final run) |
+| Live VLC real-frame start/seek, both providers, 3 videos (numbers in performance.md) | **Passed live** (final build; Dropbox re-checked in a second round) |
+| Live paced reader, final build | **Passed live** in the re-check (0 stalls); first Dropbox round 19 stalls / 33 s, not reproduced (line slowdown) |
+| Sign-out during live reads (unplanned) | **Observed live, no logs:** drive unmounted, reads failed cleanly, agent kept running |
