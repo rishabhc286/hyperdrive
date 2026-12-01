@@ -4,6 +4,11 @@ Scope: one Windows PC running the HyperDrive desktop app, the local agent and th
 a self-hosted backend with PostgreSQL; Google Drive and Dropbox as read-only sources. The product
 is **read-only**: nothing is written to a provider.
 
+> **Release model C (decided 2026-12-01, not implemented):** the released app will have no
+> backend, and provider tokens will live on the PC under DPAPI
+> ([ADR 0010](adr/0010-local-sign-in-and-token-storage.md)). This model will be revised in the
+> implementation batches. It still describes the self-hosted development architecture.
+
 ## Assets
 
 | Asset | Where | Protection |

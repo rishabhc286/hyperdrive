@@ -1,5 +1,29 @@
 # Progress
 
+## Batch 13: release model C, design and docs (2026-12-01, in review, no product code)
+
+- Owner decision recorded: release model C, meaning no hosted server, everything on the user's
+  PC, free with an optional donate link
+  ([ADR 0009](adr/0009-release-model-c-local-only.md)).
+- Proposed designs:
+  - sign-in with loopback PKCE S256, DPAPI token storage, refresh, disconnect and revoke, with
+    official-doc citations ([ADR 0010](adr/0010-local-sign-in-and-token-storage.md));
+  - local cache settings, low-disk reserve and folder
+    ([ADR 0011](adr/0011-local-cache-model-c.md));
+  - manual update check through `version.json` on GitHub Releases
+    ([ADR 0012](adr/0012-update-check.md)).
+- Other docs:
+  - website scope and Google/Dropbox approval requirements:
+    [website-and-approvals.md](website-and-approvals.md);
+  - write-support placeholder: [write-support.md](write-support.md);
+  - revised [roadmap.md](roadmap.md), with batches 14–19 all **proposed**.
+- Read-only code audit with file/line evidence: [batch-13-findings.md](batch-13-findings.md).
+  - The backend stores no file listings or file metadata.
+  - The cache limit and Clear cache exist as documented.
+  - Gaps: no free-disk check, fixed cache folder in Roaming AppData.
+- Not executed: no code, tests or builds were changed or run (docs only). CI on `main` for
+  `8d39259…4a394a3` not read (GitHub API limit).
+
 ## Batch 12: CI/CD (2026-11-29)
 
 - Merged to `main` with "Rebase and merge" (PR #1): `34c47b3`, `41f62e1`, `51624a4`, `e7afdb0`,

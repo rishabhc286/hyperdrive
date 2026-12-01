@@ -6,6 +6,14 @@ apps. This page says how to report a vulnerability and what the project does and
 against. The detailed model is in [docs/threat-model.md](docs/threat-model.md); the design notes are
 in [docs/security.md](docs/security.md).
 
+> **Planned change (release model C, decided 2026-12-01, not built yet):** the public release will
+> have no backend. Provider tokens will be stored on the user's PC with Windows DPAPI, and the app
+> will talk to Google Drive and Dropbox directly. The design is in
+> [ADR 0009](docs/adr/0009-release-model-c-local-only.md) and
+> [ADR 0010](docs/adr/0010-local-sign-in-and-token-storage.md). The threat model will be updated
+> when that is implemented. Until then, this page describes the self-hosted development
+> architecture.
+
 ## Supported versions
 
 HyperDrive has **no released version yet**. Only the current `main` branch receives security fixes.
