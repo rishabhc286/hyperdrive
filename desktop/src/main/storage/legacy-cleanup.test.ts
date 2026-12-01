@@ -62,6 +62,18 @@ describe('cleanup of files from the old (pre-model-C) app (Batch 15)', () => {
     expect(readdirSync(join(userData, 'cache-keys')).sort()).toEqual([OLD_KEY, 'readme.json']);
   });
 
+  it('keeps a folder with the old file name and an oversized file (read through one open handle)', async () => {
+    const userData = fresh();
+    mkdirSync(join(userData, 'session', 'refresh-token.json'), { recursive: true }); // a folder, not a file
+    mkdirSync(join(userData, 'cache-keys'));
+    const big = JSON.stringify({ v: 1, data: 'A'.repeat(9000) });
+    writeFileSync(join(userData, 'cache-keys', OLD_KEY), big);
+    const report = await cleanupLegacyFiles({ userData, currentKeyFile: CURRENT_KEY, currentCacheRoot: 'C:\\x' });
+    expect(report).toMatchObject({ oldSignInFile: 'kept-unrecognized', oldCacheKeys: 0, failed: 0 });
+    expect(existsSync(join(userData, 'session', 'refresh-token.json'))).toBe(true);
+    expect(readdirSync(join(userData, 'cache-keys'))).toEqual([OLD_KEY]);
+  });
+
   it('touches no key file while the current profile is unknown', async () => {
     const userData = fresh();
     oldInstall(userData);
