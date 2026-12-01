@@ -22,7 +22,7 @@ to be downloaded in full first.
 > VLC (open/seek, headless). See
 > [docs/progress.md](docs/progress.md).
 
-> **Batch 14 (in review):** the app now connects Google Drive and Dropbox **itself**. There is no
+> **Batch 14 (merged; live sign-in not verified yet):** the app now connects Google Drive and Dropbox **itself**. There is no
 > HyperDrive sign-in and no backend; see [docs/sign-in.md](docs/sign-in.md) for setup and the live
 > test checklist. The backend below is kept but **unsupported** ([backend/README.md](backend/README.md)).
 > Older sections of this README still describe the self-hosted design.

@@ -1,6 +1,6 @@
 # Progress
 
-## Batch 14: app sign-in integration, model C (2026-12-01, in review)
+## Batch 14: app sign-in integration, model C (2026-12-01, merged as PR #14; live sign-in not verified)
 
 Owner choices before coding (all as ADR 0010 / the standing rules): 1a (include the agent's provider
 listing so the app works without the backend), 2a (code exchange and DPAPI storage in the main
@@ -33,7 +33,7 @@ separate), 5a (no HyperDrive sign-in; local profile id).
 - **Not executed:** live sign-in with Google or Dropbox (manual checklist), real-WinFsp checks of the
   direct mount.
 
-## Batch 13: release model C, design and docs (2026-12-01, in review, no product code)
+## Batch 13: release model C, design and docs (2026-12-01, merged as PRs #11 and #13, no product code)
 
 - Owner decision recorded: release model C, meaning no hosted server, everything on the user's
   PC, free with an optional donate link
