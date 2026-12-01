@@ -57,9 +57,8 @@ then tries the website first and GitHub second. That is optional and needs the d
 - **Newer version available:** a dismissible banner, "HyperDrive X is available", with a button
   that opens the download page in the browser. Nothing downloads automatically.
 - **Below `minimumSupported`:** a persistent warning that this version is no longer supported,
-  with the reason from the release notes. **Proposal: warn, don't block.** The drive keeps
-  working unless the provider itself stops accepting the old key. The owner decides whether a
-  hard block is wanted.
+  with the reason from the release notes. **Owner decision (2026-12-01): warn, don't block.** The
+  drive keeps working unless the provider itself stops accepting the old key.
 - **Failures** (offline, 404, bad JSON) are silent. They are logged locally at debug level, and
   the next check runs normally.
 - A manual **Check now** button sits in Settings → About.

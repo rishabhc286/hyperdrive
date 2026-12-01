@@ -1,7 +1,7 @@
 # ADR 0011: Local cache settings and lifecycle under model C
 
-- **Status:** **proposed** (Batch 13, 2026-12-01). Design only. The values marked "owner decides"
-  are open questions.
+- **Status:** **proposed** (Batch 13, 2026-12-01). Design only. Owner answers (2026-12-01): keep
+  the size values 5 GiB / 256 MiB / 1 TiB plus Off, and keep the cache encrypted.
 - **Builds on:** [ADR 0003](0003-cache-consistency-and-key-lifecycle.md) and [cache.md](../cache.md).
   Cache eligibility does not change: Google reads stay uncached, and Dropbox chunks are cached
   only for `rev:`-pinned reads confirmed by `Dropbox-API-Result`.
@@ -34,9 +34,9 @@
 
 ### Settings (Settings → Cache)
 
-| Setting | Proposal | Owner decides? |
+| Setting | Proposal | Owner |
 | --- | --- | --- |
-| Size limit | **Default 5 GiB, minimum 256 MiB, maximum 1 TiB, or Off** (= today's values; no code change) | **Yes**: confirm or change default/min/max |
+| Size limit | **Default 5 GiB, minimum 256 MiB, maximum 1 TiB, or Off** (= today's values; no code change) | **Decided 2026-12-01**: keep these values |
 | Usage | Show the encrypted bytes used, the limit and free space on the cache drive | — |
 | Folder | Default `%LOCALAPPDATA%\HyperDrive\cache` (**moved from Roaming**). User may pick another folder: local fixed NTFS drive only, never the HyperDrive drive itself, never a network or removable drive | — |
 | Clear cache | Keep today's button and confirmation | — |
@@ -88,7 +88,7 @@ Nothing is copied.
 
 ### Encrypt at rest or not
 
-**Recommendation: keep encryption** (owner decides).
+**Decision (owner, 2026-12-01): keep encryption.**
 - It already exists, is tested (including real DPAPI in `key-protection-check`) and costs about
   32 bytes per 4 MiB chunk.
 - It protects cached file contents from other Windows users, from disk images and backups, and

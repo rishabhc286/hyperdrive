@@ -87,13 +87,13 @@ Neither applies to model C, where the backend isn't shipped.
 - CI status on `main` for `8d39259…4a394a3`: the GitHub API limit was used up when checked
   (0 of 60 remaining).
 
-## 5. Open decisions for the owner
+## 5. Owner decisions (answered 2026-12-01)
 
-1. Cache size: default, minimum, maximum (proposal: keep 5 GiB / 256 MiB / 1 TiB, plus Off).
-2. Encrypt the cache at rest? (Proposal: yes, keep it.)
-3. Keep self-hosting supported? (Proposal: keep in the repo, unsupported; decide removal later.)
-4. Buy the domain now or before Google verification? (Proposal: before the website goes public,
-   see [website-and-approvals.md](website-and-approvals.md).)
-5. Below the minimum supported version: warn only (proposal) or block?
-6. Google revoke: stay manual-only until the "all clients under that project" wording is
-   clarified (proposal)?
+1. Cache size: **5 GiB default, 256 MiB minimum, 1 TiB maximum, plus Off** (today's values).
+2. Encrypt the cache at rest: **yes**, as today.
+3. Self-hosting: **kept in the repo, unsupported**; removal decided later.
+4. Domain: **later**, bought before the website goes public, not now
+   ([website-and-approvals.md](website-and-approvals.md)).
+5. Below the minimum supported version: **warn only**, no block.
+6. Google revoke: **manual-only** until the "all clients under that project" wording is
+   clarified.
