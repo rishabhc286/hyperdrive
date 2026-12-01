@@ -47,7 +47,8 @@ a server. Three models were compared on 2026-11-30:
    - The installer contains no backend.
    - The released app does not contact a backend.
    - `backend/`, `compose.yaml` and their tests stay buildable and keep running in CI until the
-     owner decides otherwise (open decision: [Keep self-hosting?](#open-decisions)).
+     owner decides otherwise. Self-hosting is **unsupported** (see
+     [Owner decisions](#owner-decisions-2026-12-01)).
    - Code that moves to the desktop or agent (provider listing, token refresh) is ported, not
      shared, so the backend keeps working unchanged in the meantime.
 7. **Read-only stays.** Write support is a future feature (upload first, then overwrite, rename
@@ -95,12 +96,10 @@ ADRs 0002 and 0004 stay accurate for the self-hosted code. They will be marked s
   security assessment applies whenever restricted-scope data is stored on or sent through a
   server. Rejected by the owner on 2026-12-01.
 
-## Open decisions
+## Owner decisions (2026-12-01)
 
-- **Keep self-hosting supported?** Options:
-  - (a) Keep the backend as a supported developer option.
-  - (b) Keep it in the repo, unsupported, and remove it later.
-  - (c) Remove it after model C works.
-
-  Recommendation: **(b)**. Keep building it in CI until model C reaches parity, then decide on
-  removal.
+- **Self-hosting:** the backend stays in the repository and in CI, **unsupported**. It isn't
+  documented as a way to run the released app. Whether to remove it is decided later, after
+  model C reaches parity.
+- **Domain:** bought later, before the website goes public
+  ([website-and-approvals.md](../website-and-approvals.md)).

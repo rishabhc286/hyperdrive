@@ -30,8 +30,8 @@ access **before** the installer, so the order below changed.
 **Removed:** there is no hosted-gateway / hosted-backend batch, and the installer's "backend URL"
 setting is gone.
 
-The backend stays in the repo and in CI, but isn't shipped. Whether self-hosting stays supported
-is an open decision (ADR 0009).
+The backend stays in the repo and in CI, but isn't shipped and is **unsupported** (owner,
+2026-12-01). Whether to remove it is decided later.
 
 Optional performance ideas (PERF-1 Google WAV seek variance, "keep on this device") remain
 unscheduled.
@@ -70,10 +70,11 @@ writes/sync, advanced sync icons.
    stays in Testing; Dropbox is the main public provider; write support later (upload first).
    See [ADR 0009](adr/0009-release-model-c-local-only.md).
 
-## Open owner decisions (Batch 13)
-
-- Cache default / minimum / maximum (proposal 5 GiB / 256 MiB / 1 TiB, plus Off).
-- Encrypt the cache at rest (proposal: yes, as today).
-- Keep self-hosting supported (proposal: keep in repo, unsupported; decide removal later).
-- Buy the domain now or before Google verification (proposal: before the website goes public).
-- Minimum supported version: warn (proposal) or block.
+7. **Batch 13 questions** (owner, 2026-12-01):
+   - **Cache size:** default 5 GiB, minimum 256 MiB, maximum 1 TiB, plus Off (= today's values).
+   - **Encrypt the cache at rest:** yes, as today.
+   - **Self-hosting:** the backend stays in the repo, **unsupported**; whether to remove it is
+     decided later.
+   - **Domain:** bought **later**, before the website goes public (no purchase now).
+   - **Below the minimum supported version:** **warn**, don't block.
+   - **Google revoke:** stays **manual-only** for now.
