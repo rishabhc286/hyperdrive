@@ -22,6 +22,15 @@ to be downloaded in full first.
 > VLC (open/seek, headless). See
 > [docs/progress.md](docs/progress.md).
 
+> **Release model (decided 2026-12-01): everything on your PC.** The public release will be a
+> desktop app only, with no HyperDrive server and no HyperDrive account. You connect Dropbox
+> (Google Drive: invite-only while Google's app review is pending) straight from the app. Tokens,
+> cache and file data stay on your PC (Windows DPAPI). It is free to use; at most an optional
+> donate link. The code below still describes today's **self-hosted development architecture**
+> (Spring Boot + PostgreSQL), which stays in the repository but won't be shipped. The plan is in
+> [ADR 0009](docs/adr/0009-release-model-c-local-only.md) and [docs/roadmap.md](docs/roadmap.md)
+> (all next batches are proposed, not built).
+
 The launch website is a separate project and is not part of this repository.
 
 ## What exists so far
@@ -302,6 +311,13 @@ HyperDrive is free software, licensed under the **GNU General Public License v3.
   you must make their source available under the same license.
 - **WinFsp:** the virtual drive links WinFsp's DLL, which is licensed under GPLv3 with a FLOSS
   exception; WinFsp is installed separately and not redistributed. nlohmann/json (MIT) is used by
-  the VFS ([vfs/README.md](vfs/README.md#third-party-components)).
+  the VFS ([vfs/README.md](vfs/README.md#third-party-components)). The proposed installer
+  (roadmap Batch 17) would bundle the WinFsp installer. Whether its license allows that must be
+  checked before that batch: **not verified yet**.
+- **Released app vs. this repository:** the planned public release is the desktop app (desktop,
+  agent, virtual drive) under the same GPL-3.0-only license. The self-hosted backend stays in this
+  repository under the same license but isn't part of the release
+  ([ADR 0009](docs/adr/0009-release-model-c-local-only.md)). Forks that connect to Google or
+  Dropbox must use their own OAuth client ids and app keys.
 - **Dependencies:** they keep their own licenses. Electron, React and Vite use MIT; Spring,
   Jackson and Nimbus use Apache-2.0. Both are compatible with GPL-3.0.

@@ -1,6 +1,10 @@
 # ADR 0002: Provider access-token delegation to the local agent
 
-- **Status:** accepted (Batch 6, 2026-11-22)
+- **Status:** accepted (Batch 6, 2026-11-22). Still accurate for the self-hosted code. **Under
+  release model C** ([ADR 0009](0009-release-model-c-local-only.md)) the released app gets access
+  tokens from the desktop instead of the backend, as proposed in
+  [ADR 0010](0010-local-sign-in-and-token-storage.md). This ADR becomes superseded for the released
+  app once that lands.
 - **Supersedes:** Decision 3 of [ADR 0001](0001-local-agent-transport-and-content-boundary.md)
   (the "a later batch must choose" part). The rest of ADR 0001 stands.
 
