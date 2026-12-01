@@ -1,7 +1,7 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
-import { createMockApi, ONBOARDED_USER, status } from '../../../test/mock-api';
+import { createMockApi } from '../../../test/mock-api';
 import type { ConnectedAccount, FilePage, StorageFile, StorageResult } from '../../shared/storage';
 import { App } from './App';
 
@@ -40,7 +40,7 @@ const page = (items: StorageFile[], continuation: string | null = null): Storage
 });
 
 async function openFiles(setup: (mock: ReturnType<typeof createMockApi>) => void, accounts: ConnectedAccount[] = [DRIVE, BOX]) {
-  const mock = createMockApi(status('signed-in', { user: ONBOARDED_USER }));
+  const mock = createMockApi();
   mock.storage.listAccounts.mockResolvedValue({ ok: true, value: accounts });
   setup(mock);
   render(<App api={mock.api} />);

@@ -7,6 +7,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.UUID;
@@ -17,6 +18,7 @@ import com.hyperdrive.agent.vfs.BackendMetadataClient;
 import com.hyperdrive.agent.vfs.CredentialBroker;
 import com.hyperdrive.agent.vfs.VfsReadService;
 import com.hyperdrive.agent.vfs.MetadataSource;
+import com.hyperdrive.agent.vfs.MountMetadataSource;
 import com.hyperdrive.agent.vfs.MountRegistry;
 import com.hyperdrive.agent.vfs.VfsMetadataService;
 import java.util.concurrent.CompletableFuture;
@@ -28,6 +30,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import com.hyperdrive.agent.read.ChunkCache;
 import com.hyperdrive.agent.read.CredentialRegistry;
 import com.hyperdrive.agent.read.ProviderEndpoints;
+import com.hyperdrive.agent.read.ProviderMetadata;
 import com.hyperdrive.agent.read.ProviderReader;
 import com.hyperdrive.agent.read.ReadException;
 import com.hyperdrive.agent.read.ReadService;
@@ -86,6 +89,9 @@ public final class Agent {
     private CredentialBroker broker;
     private VfsReadService vfsReads;
     private ProviderReader provider;
+    /** Batch 14 (model C): folder listings and file metadata straight from the providers. */
+    private ProviderMetadata providerMetadata;
+    private final java.util.concurrent.Semaphore filePermits = new java.util.concurrent.Semaphore(4);
 
     public Agent(InputStream stdin, PrintStream stdout, PrintStream stderr, Clock clock, Duration bootstrapTimeout) {
         this(stdin, stdout, stderr, clock, bootstrapTimeout, ProviderEndpoints.PRODUCTION, d -> Thread.sleep(d),
@@ -163,9 +169,12 @@ public final class Agent {
                 cache = new ChunkCache(bootstrap.dataDir().resolve("cache"), provider, log::info);
                 reads = new ReadService(credentials, provider, cache);
                 broker = new CredentialBroker(credentials, clock);
-                vfsReads = new VfsReadService(reads, broker, metadataSource, clock);
+                providerMetadata = new ProviderMetadata(endpoints, Duration.ofSeconds(5), Duration.ofSeconds(20), sleeper);
+                // Batch 14: direct (model C) mounts read metadata from the providers; grant mounts from the backend.
+                MetadataSource source = new MountMetadataSource(metadataSource, providerMetadata, broker, credentials);
+                vfsReads = new VfsReadService(reads, broker, source, clock);
                 vfsReads.perf(log::debug);
-                vfs = new VfsMetadataService(metadataSource, clock, vfsReads); // shares recent metadata (10.6)
+                vfs = new VfsMetadataService(source, clock, vfsReads); // shares recent metadata (10.6)
                 Map<String, LocalApiServer.PostRoute> posts = new HashMap<>();
                 posts.put("/local/v1/credentials", this::installCredential);
                 posts.put("/local/v1/credentials/clear", this::clearCredentials);
@@ -174,10 +183,14 @@ public final class Agent {
                 posts.put("/local/v1/cache/session/end", this::cacheSessionEnd);
                 posts.put("/local/v1/cache/budget", this::cacheBudget);
                 posts.put("/local/v1/cache/clear", this::cacheClear);
+                // Batch 14 (model C): the app's file browser, with a delegated credential handle.
+                posts.put("/local/v1/files/list", this::filesList);
+                posts.put("/local/v1/files/get", this::filesGet);
                 // Batch 8 administration (launch secret): create/renew/revoke the virtual-drive mount.
                 posts.put("/local/v1/vfs/mount", this::vfsMount);
                 posts.put("/local/v1/vfs/mount/grant", this::vfsGrant);
                 posts.put("/local/v1/vfs/mount/revoke", this::vfsRevoke);
+                posts.put("/local/v1/vfs/mount/accounts", this::vfsMountAccounts);
                 // Batch 9 administration: credential renewal for mounted reads (Electron main only).
                 posts.put("/local/v1/vfs/credential-requests", this::vfsCredentialRequests);
                 posts.put("/local/v1/vfs/mount/credential", this::vfsInstallCredential);
@@ -557,14 +570,26 @@ public final class Agent {
     // --- Batch 8: virtual drive ------------------------------------------------------------------
 
     private LocalApiServer.Response vfsMount(JsonNode body) {
-        if (!onlyFields(body, Set.of("userId", "backendOrigin", "grant", "grantExpiresAt"))) {
+        // Batch 14: a direct (model C) mount carries the accounts; the grant form is the unsupported backend's.
+        boolean direct = body != null && body.has("accounts");
+        if (!onlyFields(body, direct ? Set.of("userId", "accounts")
+                : Set.of("userId", "backendOrigin", "grant", "grantExpiresAt"))) {
             return badRequest("invalid_request");
         }
         try {
             UUID userId = UUID.fromString(body.path("userId").asString(""));
-            Instant expires = Instant.parse(body.path("grantExpiresAt").asString(""));
-            MountRegistry.Created created = mounts.create(userId, body.path("backendOrigin").asString(null),
-                    body.path("grant").asString(null), expires);
+            MountRegistry.Created created;
+            if (direct) {
+                List<MetadataSource.Account> accounts = parseAccounts(body.get("accounts"));
+                if (accounts == null) {
+                    return badRequest("invalid_accounts");
+                }
+                created = mounts.createDirect(userId, accounts);
+            } else {
+                Instant expires = Instant.parse(body.path("grantExpiresAt").asString(""));
+                created = mounts.create(userId, body.path("backendOrigin").asString(null),
+                        body.path("grant").asString(null), expires);
+            }
             // A new mount ends every context and renewal of the previous one.
             vfsReads.dropAll();
             broker.reset(created.generation());
@@ -595,6 +620,127 @@ public final class Agent {
         } catch (DateTimeParseException e) {
             return badRequest("invalid_request");
         }
+    }
+
+    /** Batch 14: the desktop's account list changed while a direct mount is live. */
+    private LocalApiServer.Response vfsMountAccounts(JsonNode body) {
+        if (!onlyFields(body, Set.of("generation", "accounts")) || !body.path("generation").isIntegralNumber()) {
+            return badRequest("invalid_request");
+        }
+        List<MetadataSource.Account> accounts = parseAccounts(body.get("accounts"));
+        if (accounts == null) {
+            return badRequest("invalid_accounts");
+        }
+        try {
+            mounts.updateAccounts(body.get("generation").asLong(), accounts);
+            return new LocalApiServer.Response.Json(200, Map.of("updated", true));
+        } catch (MountRegistry.InvalidMountException e) {
+            return new LocalApiServer.Response.Json("mount_not_found".equals(e.code()) ? 404 : 400,
+                    LocalApiServer.error(e.code()));
+        }
+    }
+
+    /** Strict: an array of {id, provider, rootType, status}; null when anything is off. */
+    private static List<MetadataSource.Account> parseAccounts(JsonNode node) {
+        if (node == null || !node.isArray() || node.size() > MountRegistry.MAX_ACCOUNTS) {
+            return null;
+        }
+        List<MetadataSource.Account> out = new java.util.ArrayList<>();
+        for (JsonNode item : node) {
+            if (!onlyFields(item, Set.of("id", "provider", "rootType", "status")) || !item.path("id").isString()
+                    || !item.path("provider").isString() || !item.path("status").isString()) {
+                return null;
+            }
+            JsonNode root = item.get("rootType");
+            if (root != null && !root.isNull() && !root.isString()) {
+                return null;
+            }
+            try {
+                out.add(new MetadataSource.Account(UUID.fromString(item.path("id").asString()),
+                        item.path("provider").asString(), root == null || root.isNull() ? null : root.asString(),
+                        item.path("status").asString()));
+            } catch (IllegalArgumentException e) {
+                return null;
+            }
+        }
+        return out;
+    }
+
+    // --- Batch 14: the app's file browser (administration, launch secret) ------------------------
+
+    private LocalApiServer.Response filesList(JsonNode body) {
+        if (!onlyFields(body, Set.of("handle", "directory", "continuation", "pageSize")) || !body.path("handle").isString()
+                || !nullableString(body.get("directory")) || !nullableString(body.get("continuation"))
+                || !(body.get("pageSize") == null || body.get("pageSize").isIntegralNumber())) {
+            return badRequest("invalid_request");
+        }
+        if (!filePermits.tryAcquire()) {
+            return new LocalApiServer.Response.Json(503, LocalApiServer.error("too_busy"));
+        }
+        try {
+            CredentialRegistry.Credential credential = credentials.get(body.path("handle").asString());
+            int pageSize = body.get("pageSize") == null ? 100 : body.get("pageSize").asInt(0);
+            ProviderMetadata.Page page = providerMetadata.list(credential, stringOrNull(body.get("directory")),
+                    stringOrNull(body.get("continuation")), pageSize);
+            List<Map<String, Object>> items = new java.util.ArrayList<>();
+            for (ProviderMetadata.Entry e : page.items()) {
+                items.add(fileJson(e));
+            }
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("items", items);
+            out.put("continuation", page.continuation());
+            return new LocalApiServer.Response.Json(200, out);
+        } catch (ReadException e) {
+            log.info("File listing failed: " + e.code());
+            return readError(e);
+        } finally {
+            filePermits.release();
+        }
+    }
+
+    private LocalApiServer.Response filesGet(JsonNode body) {
+        if (!onlyFields(body, Set.of("handle", "fileId")) || !body.path("handle").isString() || !body.path("fileId").isString()) {
+            return badRequest("invalid_request");
+        }
+        if (!filePermits.tryAcquire()) {
+            return new LocalApiServer.Response.Json(503, LocalApiServer.error("too_busy"));
+        }
+        try {
+            CredentialRegistry.Credential credential = credentials.get(body.path("handle").asString());
+            return new LocalApiServer.Response.Json(200, fileJson(providerMetadata.get(credential, body.path("fileId").asString())));
+        } catch (ReadException e) {
+            log.info("File metadata failed: " + e.code());
+            return readError(e);
+        } finally {
+            filePermits.release();
+        }
+    }
+
+    /** The desktop's StorageFile shape. Names are user content: returned, never logged. */
+    private static Map<String, Object> fileJson(ProviderMetadata.Entry e) {
+        Map<String, Object> item = new LinkedHashMap<>();
+        item.put("providerFileId", e.id());
+        item.put("name", e.name());
+        item.put("kind", e.kind());
+        item.put("mimeType", e.mimeType());
+        item.put("sizeBytes", e.sizeBytes());
+        item.put("modifiedAt", e.modifiedAt() == null ? null : e.modifiedAt().toString());
+        item.put("canDownload", e.canDownload());
+        item.put("directoryLocator", e.directoryLocator());
+        item.put("providerRevision", e.providerRevision());
+        item.put("contentHash", e.contentHash());
+        item.put("contentHashAlgorithm", e.contentHashAlgorithm());
+        item.put("shortcutTargetId", e.shortcutTargetId());
+        item.put("shortcutTargetMimeType", e.shortcutTargetMimeType());
+        return item;
+    }
+
+    private static boolean nullableString(JsonNode node) {
+        return node == null || node.isNull() || node.isString();
+    }
+
+    private static String stringOrNull(JsonNode node) {
+        return node == null || node.isNull() ? null : node.asString();
     }
 
     private LocalApiServer.Response vfsRevoke(JsonNode body) {
@@ -739,9 +885,11 @@ public final class Agent {
             return badRequest("invalid_request");
         }
         try {
-            java.util.List<UUID> due = broker.poll(body.get("generation").asLong(), CredentialBroker.MAX_POLL);
-            return new LocalApiServer.Response.Json(200,
-                    Map.of("requests", due.stream().map(id -> Map.of("accountId", id.toString())).toList()));
+            java.util.List<CredentialBroker.Request> due = broker.pollRequests(body.get("generation").asLong(),
+                    CredentialBroker.MAX_POLL);
+            // Batch 14: "refresh" = the provider rejected the previous token; the desktop must not reuse it.
+            return new LocalApiServer.Response.Json(200, Map.of("requests", due.stream()
+                    .map(r -> Map.of("accountId", r.accountId().toString(), "refresh", r.refresh())).toList()));
         } catch (ReadException e) {
             return readError(e);
         } catch (InterruptedException e) {

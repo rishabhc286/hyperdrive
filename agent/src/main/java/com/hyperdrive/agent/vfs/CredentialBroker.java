@@ -65,6 +65,8 @@ public final class CredentialBroker {
         final long generation;
         final CompletableFuture<Void> done = new CompletableFuture<>();
         Instant offeredAt;
+        /** Batch 14: the provider rejected the previous token, so the desktop must refresh, not reuse it. */
+        boolean refresh;
 
         Pending(long generation) {
             this.generation = generation;
@@ -80,6 +82,12 @@ public final class CredentialBroker {
     private final Map<UUID, Failure> failures = new HashMap<>();
     private final Map<UUID, Instant> lastRejectionRenewal = new HashMap<>();
     private final Map<UUID, Instant> lastRenewAhead = new HashMap<>();
+    /** Accounts whose token the provider rejected since their last request (Batch 14). */
+    private final java.util.Set<UUID> rejectedTokens = new java.util.HashSet<>();
+
+    /** One poll entry: the account, and whether its previous token was rejected (refresh required). */
+    public record Request(UUID accountId, boolean refresh) {
+    }
     private long generation = -1;
     final AtomicLong requested = new AtomicLong();
     final AtomicLong installed = new AtomicLong();
@@ -100,6 +108,7 @@ public final class CredentialBroker {
             p.done.completeExceptionally(new ReadException("cancelled", 409));
         }
         pending.clear();
+        rejectedTokens.clear();
         failures.clear();
         lastRejectionRenewal.clear();
         lastRenewAhead.clear();
@@ -116,6 +125,7 @@ public final class CredentialBroker {
         failures.remove(accountId);
         lastRejectionRenewal.remove(accountId);
         lastRenewAhead.remove(accountId);
+        rejectedTokens.remove(accountId);
     }
 
     /**
@@ -195,6 +205,12 @@ public final class CredentialBroker {
         }
         lastRejectionRenewal.put(accountId, now);
         credentials.retire(handle);
+        Pending open = pending.get(accountId);
+        if (open != null && open.generation == generation) {
+            open.refresh = true;
+        } else {
+            rejectedTokens.add(accountId);
+        }
         return true;
     }
 
@@ -202,6 +218,7 @@ public final class CredentialBroker {
         Pending p = pending.get(accountId);
         if (p == null || p.generation != generation) {
             p = new Pending(generation);
+            p.refresh = rejectedTokens.remove(accountId);
             pending.put(accountId, p);
             requested.incrementAndGet();
             notifyAll();
@@ -214,19 +231,25 @@ public final class CredentialBroker {
      * {@code maxWait} (capped at {@link #MAX_POLL}) for one to appear. Each request is offered once and
      * again after {@link #REDELIVER_AFTER} if still unanswered.
      */
-    public synchronized List<UUID> poll(long mountGeneration, Duration maxWait) throws ReadException, InterruptedException {
+    public List<UUID> poll(long mountGeneration, Duration maxWait) throws ReadException, InterruptedException {
+        return pollRequests(mountGeneration, maxWait).stream().map(Request::accountId).toList();
+    }
+
+    /** {@link #poll} with the refresh hint per account (Batch 14). */
+    public synchronized List<Request> pollRequests(long mountGeneration, Duration maxWait)
+            throws ReadException, InterruptedException {
         long until = System.nanoTime() + Math.min(maxWait.toNanos(), MAX_POLL.toNanos());
         while (true) {
             if (mountGeneration != generation) {
                 throw new ReadException("mount_not_found", 404);
             }
-            List<UUID> due = new ArrayList<>();
+            List<Request> due = new ArrayList<>();
             Instant now = clock.instant();
             for (Map.Entry<UUID, Pending> e : pending.entrySet()) {
                 Pending p = e.getValue();
                 if (p.offeredAt == null || !now.isBefore(p.offeredAt.plus(REDELIVER_AFTER))) {
                     p.offeredAt = now;
-                    due.add(e.getKey());
+                    due.add(new Request(e.getKey(), p.refresh));
                 }
             }
             long left = until - System.nanoTime();

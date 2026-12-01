@@ -103,9 +103,9 @@ export function storageErrorMessage(error: StorageError): string {
     case 'permission-denied':
       return 'The storage provider denied access to this item.';
     case 'invalid-request':
-      return 'HyperDrive sent a request the backend did not accept. Refresh and try again.';
+      return 'HyperDrive sent a request that wasn’t accepted. Refresh and try again.';
     case 'not-configured':
-      return 'This provider is not configured on your HyperDrive server. See docs/dropbox.md.';
+      return 'This provider isn’t available in this build of HyperDrive.';
     case 'continuation-expired':
       return 'This folder changed or the listing expired. Refresh to load it again.';
     case 'cancelled':
@@ -136,7 +136,16 @@ export function connectionFailureMessage(provider: StorageProvider, errorCode: s
       return `${name}’s response couldn’t be verified, so nothing was connected. Try again.`;
     case 'drive_unavailable':
     case 'provider_unavailable':
+    case 'rate_limited':
       return `${name} couldn’t be reached while connecting. Try again.`;
+    case 'port_in_use':
+      return `HyperDrive couldn’t receive ${name}’s answer because another program uses its local sign-in port. Close other sign-in windows or programs and try again.`;
+    case 'browser_failed':
+      return 'HyperDrive couldn’t open your web browser. Check your default browser and try again.';
+    case 'client_secret_required':
+      return `${name} refused this build’s sign-in setup (it asks for a client secret). This needs a fix in HyperDrive; nothing was connected.`;
+    case 'provider_error':
+      return `${name} reported an error during sign-in, so nothing was connected. Try again.`;
     default:
       return `${name} was not connected. Try again.`;
   }

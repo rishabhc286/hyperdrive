@@ -92,7 +92,7 @@ export function AgentStatusCard({ status, restarting, onRestart }: Props) {
       <p className="muted small">
         Ready means the HyperDrive agent process is running on this PC and answering.
         {status?.capabilities?.rangeReads
-          ? ' It can read bounded byte ranges (at most 4 MiB at a time) of your files from Google Drive or Dropbox when you run “Verify file read”, using short-lived access the HyperDrive server delegates to it in memory.'
+          ? ' It can read bounded byte ranges (at most 4 MiB at a time) of your files from Google Drive or Dropbox when you run “Verify file read”, using short-lived access the app hands to it in memory (never stored by the agent).'
           : ' It doesn’t read files from Google Drive or Dropbox.'}{' '}
         {status?.capabilities?.chunkCache ? ' It keeps an encrypted cache of eligible Dropbox file pieces on this PC.' : ''}
         {status?.capabilities?.virtualDriveContent

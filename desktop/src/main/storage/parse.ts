@@ -1,30 +1,14 @@
-import type {
-  AccountStatus,
-  ConnectedAccount,
-  ConnectionState,
-  ConnectionStatus,
-  FileKind,
-  FilePage,
-  ProviderAvailability,
-  StorageFile
-} from '../../shared/storage';
-import {
-  isStorageProvider,
-  isValidContinuation,
-  isValidDirectory,
-  PROVIDER_FILE_ID,
-  STORAGE_PROVIDERS,
-  UUID
-} from '../../shared/storage';
+import type { FileKind, FilePage, StorageFile } from '../../shared/storage';
+import { isValidContinuation, isValidDirectory, PROVIDER_FILE_ID } from '../../shared/storage';
 
 /**
- * Strict parsers for backend storage responses. Each copies only known fields, so anything
+ * Strict parsers for the agent's file-listing responses (Batch 14; formerly the backend's). Each copies only known fields, so anything
  * unexpected (including any token-like field a buggy backend might add) never reaches the renderer.
  */
 
 export class StorageResponseError extends Error {
   constructor() {
-    super('Backend storage response had an unexpected shape');
+    super('Storage response had an unexpected shape');
     this.name = 'StorageResponseError';
   }
 }
@@ -54,30 +38,7 @@ function oneOf<T extends string>(value: unknown, allowed: readonly T[]): T {
   return value as T;
 }
 
-const ACCOUNT_STATUSES: readonly AccountStatus[] = ['CONNECTED', 'NEEDS_RECONNECT'];
 const KINDS: readonly FileKind[] = ['FILE', 'FOLDER', 'SHORTCUT', 'PROVIDER_DOCUMENT'];
-const CONNECTION_STATES: readonly ConnectionState[] = ['PENDING', 'COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED'];
-const ERROR_CODE = /^[a-z_]{1,64}$/;
-
-export function parseAccount(value: unknown): ConnectedAccount {
-  const v = object(value);
-  const id = str(v, 'id');
-  if (!UUID.test(id)) throw new StorageResponseError();
-  const lastErrorCode = optStr(v, 'lastErrorCode', 64);
-  const rootType = v['rootType'];
-  return {
-    id,
-    provider: oneOf(v['provider'], STORAGE_PROVIDERS),
-    displayName: optStr(v, 'displayName', 200),
-    email: optStr(v, 'email', 320),
-    status: oneOf(v['status'], ACCOUNT_STATUSES),
-    rootType: rootType === null || rootType === undefined ? null : oneOf(rootType, ['USER', 'TEAM'] as const),
-    contentReadGranted: v['contentReadGranted'] === true,
-    connectedAt: str(v, 'connectedAt'),
-    lastSuccessAt: optStr(v, 'lastSuccessAt', 64),
-    lastErrorCode: lastErrorCode !== null && ERROR_CODE.test(lastErrorCode) ? lastErrorCode : null
-  };
-}
 
 export function parseFile(value: unknown): StorageFile {
   const v = object(value);
@@ -115,35 +76,4 @@ export function parseFilePage(value: unknown): FilePage {
   const continuation = optStr(v, 'continuation', 8192);
   if (continuation !== null && !isValidContinuation(continuation)) throw new StorageResponseError();
   return { items: items.map(parseFile), continuation };
-}
-
-export function parseProviders(value: unknown): ProviderAvailability[] {
-  const items = object(value)['items'];
-  if (!Array.isArray(items)) throw new StorageResponseError();
-  return items
-    .map((item) => object(item))
-    .filter((item) => isStorageProvider(item['provider']))
-    .map((item) => ({ provider: item['provider'] as ProviderAvailability['provider'], available: item['available'] === true }));
-}
-
-export function parseConnectionStatus(value: unknown): ConnectionStatus {
-  const v = object(value);
-  const transactionId = str(v, 'transactionId');
-  const accountId = optStr(v, 'accountId', 36);
-  const errorCode = optStr(v, 'errorCode', 64);
-  const reconnected = v['reconnected'];
-  const browserOpened = v['browserOpened'];
-  if (!UUID.test(transactionId) || (accountId !== null && !UUID.test(accountId)) || typeof browserOpened !== 'boolean') {
-    throw new StorageResponseError();
-  }
-  return {
-    transactionId,
-    provider: oneOf(v['provider'], STORAGE_PROVIDERS),
-    status: oneOf(v['status'], CONNECTION_STATES),
-    browserOpened,
-    expiresAt: str(v, 'expiresAt'),
-    accountId,
-    reconnected: typeof reconnected === 'boolean' ? reconnected : null,
-    errorCode: errorCode !== null && ERROR_CODE.test(errorCode) ? errorCode : null
-  };
 }

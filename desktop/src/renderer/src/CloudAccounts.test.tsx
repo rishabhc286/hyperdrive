@@ -1,7 +1,7 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
-import { createMockApi, ONBOARDED_USER, status } from '../../../test/mock-api';
+import { createMockApi } from '../../../test/mock-api';
 import type { ConnectedAccount, ConnectionStatus, StorageProvider } from '../../shared/storage';
 import { App } from './App';
 
@@ -32,7 +32,7 @@ function txStatus(s: ConnectionStatus['status'], extra: Partial<ConnectionStatus
 }
 
 async function openAccounts(setup?: (mock: ReturnType<typeof createMockApi>) => void) {
-  const mock = createMockApi(status('signed-in', { user: ONBOARDED_USER }));
+  const mock = createMockApi();
   setup?.(mock);
   render(<App api={mock.api} pollIntervalMs={5} />);
   await userEvent.click(await screen.findByRole('button', { name: 'Cloud Accounts' }));
@@ -101,7 +101,7 @@ describe('Cloud Accounts: connecting', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(/Dropbox didn’t grant the read permissions/);
   });
 
-  it('disables a provider the server has not configured', async () => {
+  it('disables a provider this build has not configured', async () => {
     await openAccounts((m) =>
       m.storage.listProviders.mockResolvedValue({
         ok: true,
@@ -113,7 +113,7 @@ describe('Cloud Accounts: connecting', () => {
     );
     const dropbox = await screen.findByRole('button', { name: 'Connect Dropbox' });
     await waitFor(() => expect(dropbox).toBeDisabled());
-    expect(dropbox).toHaveAccessibleDescription(/Not configured on this HyperDrive server/);
+    expect(dropbox).toHaveAccessibleDescription(/Not available in this build/);
     expect(screen.getByRole('button', { name: 'Connect Google Drive' })).toBeEnabled();
   });
 
@@ -152,10 +152,10 @@ describe('Cloud Accounts: connecting', () => {
     expect(mock.storage.getConnectionStatus.mock.calls.length).toBe(calls);
   });
 
-  it('reports an unconfigured provider returned by the backend', async () => {
+  it('reports a provider that is not available in this build', async () => {
     await openAccounts((m) => m.storage.beginConnection.mockResolvedValue({ ok: false, error: 'not-configured' }));
     await userEvent.click(screen.getByRole('button', { name: 'Connect Dropbox' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent(/not configured on your HyperDrive server/);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/isn’t available in this build/);
   });
 });
 
@@ -187,7 +187,6 @@ describe('Cloud Accounts: connected accounts', () => {
     expect(mock.storage.disconnectAccount).toHaveBeenCalledWith({ accountId: BOX.id });
     await waitFor(() => expect(screen.queryByText('box.owner@example.com')).not.toBeInTheDocument());
     expect(screen.getByText('drive.owner@example.com')).toBeInTheDocument();
-    expect(mock.auth.signOut).not.toHaveBeenCalled();
   });
 
   it('ordinary disconnect never calls provider revocation', async () => {
@@ -206,7 +205,7 @@ describe('Cloud Accounts: connected accounts', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Disconnect Google Drive drive.owner@example.com' }));
     const googleConfirm = screen.getByRole('group', { name: /Confirm disconnecting Google Drive/ });
     expect(googleConfirm).toHaveTextContent('myaccount.google.com/permissions');
-    expect(googleConfirm).toHaveTextContent(/every Drive connection of this Google account on this server stops working/);
+    expect(googleConfirm).toHaveTextContent(/doesn’t revoke Google access itself/);
     await userEvent.click(within(googleConfirm).getByRole('button', { name: 'Keep connected' }));
 
     await userEvent.click(screen.getByRole('button', { name: 'Revoke Dropbox access and disconnect box.owner@example.com' }));
@@ -262,5 +261,22 @@ describe('Cloud Accounts: connected accounts', () => {
     await openAccounts((m) => m.storage.listAccounts.mockResolvedValue({ ok: true, value: [DRIVE, BOX] }));
     await screen.findByText('drive.owner@example.com');
     expect(document.body.innerHTML).not.toMatch(/ya29\.|sl\.fake|hda_|hdr_|hds_|refresh_token|mounted|H:\\/i);
+  });
+});
+
+describe('Cloud Accounts: reconnect messages (Batch 14)', () => {
+  it('explains the Google Testing-mode expiry and offers Reconnect', async () => {
+    const mock = await openAccounts((m) =>
+      m.storage.listAccounts.mockResolvedValue({ ok: true, value: [{ ...DRIVE, status: 'NEEDS_RECONNECT', lastErrorCode: 'refresh_rejected' }] })
+    );
+    expect(await screen.findByText(/Google ends the access about every 7 days/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: /^Reconnect Google Drive/ }));
+    expect(mock.storage.beginConnection).toHaveBeenCalledWith({ provider: 'GOOGLE_DRIVE' });
+  });
+
+  it('Google has no revoke button (manual revoke only)', async () => {
+    await openAccounts((m) => m.storage.listAccounts.mockResolvedValue({ ok: true, value: [DRIVE] }));
+    await screen.findByRole('button', { name: /^Disconnect Google Drive/ });
+    expect(screen.queryByRole('button', { name: /^Revoke Google Drive/ })).not.toBeInTheDocument();
   });
 });

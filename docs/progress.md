@@ -1,5 +1,38 @@
 # Progress
 
+## Batch 14: app sign-in integration, model C (2026-12-01, in review)
+
+Owner choices before coding (all as ADR 0010 / the standing rules): 1a (include the agent's provider
+listing so the app works without the backend), 2a (code exchange and DPAPI storage in the main
+process), 3a (access tokens memory-only), 4a (Disconnect always purges the cache, Dropbox revoke
+separate), 5a (no HyperDrive sign-in; local profile id).
+
+- **Desktop:** new `main/accounts/`.
+  - Connect: PKCE S256, per-attempt state and nonce, one-shot 127.0.0.1 listener, 5-minute timeout,
+    code exchange in main, no client secret.
+  - Tokens: DPAPI-wrapped refresh tokens; refresh under 5 minutes left or after a rejection;
+    `invalid_grant` → *Needs reconnect* (Google 7-day Testing message).
+  - Disconnect is local only; Dropbox revoke is separate.
+  - `StorageManager`, `ReadCoordinator` (file browser via the agent), the credential pump and the
+    virtual drive (direct mount) are rewired.
+  - Removed: HyperDrive sign-in, onboarding, backend client, backend health.
+- **Agent:**
+  - `read/ProviderMetadata` (Google Drive / Dropbox listing and metadata, ported from the backend)
+    and `vfs/MountMetadataSource`;
+  - direct mounts with an account list (`/local/v1/vfs/mount` with `accounts`,
+    `/local/v1/vfs/mount/accounts`);
+  - `/local/v1/files/list|get` for the app's file browser;
+  - the renewal poll says when to refresh.
+- **Backend:** unchanged, marked unsupported (`backend/README.md`).
+- **Docs:** [sign-in.md](sign-in.md) (setup and the live checklist), ADR 0010 implementation notes,
+  roadmap renumbered to the owner's Batch 14 prompt.
+- **Checks (local):**
+  - agent 173 passed;
+  - desktop typecheck, lint, vitest 251 passed (310 before; the removed sign-in, backend and
+    onboarding tests went with their code), build OK.
+- **Not executed:** live sign-in with Google or Dropbox (manual checklist), real-WinFsp checks of the
+  direct mount.
+
 ## Batch 13: release model C, design and docs (2026-12-01, in review, no product code)
 
 - Owner decision recorded: release model C, meaning no hosted server, everything on the user's

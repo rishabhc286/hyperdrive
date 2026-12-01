@@ -1,31 +1,13 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
 import { AgentIpcChannel, type AgentApi, type AgentStatus } from '../shared/agent';
-import { AuthIpcChannel, type AuthApi, type AuthStatus } from '../shared/auth';
 import { CacheIpcChannel, type CacheApi } from '../shared/cache';
 import { StreamingIpcChannel, type StreamingApi } from '../shared/streaming';
 import { VirtualDriveIpcChannel, type VirtualDriveApi, type VirtualDriveStatus } from '../shared/vfs';
-import { IpcChannel, type HyperdriveApi } from '../shared/backend-health';
+import type { HyperdriveApi } from '../shared/api';
 import { StorageIpcChannel, type StorageApi } from '../shared/storage';
 
 // Narrow, purpose-built API. Raw ipcRenderer is never exposed, no method accepts a URL, and no
 // method returns a token.
-const auth: AuthApi = {
-  getStatus: () => ipcRenderer.invoke(AuthIpcChannel.getStatus),
-  signInWithGoogle: () => ipcRenderer.invoke(AuthIpcChannel.signIn),
-  cancelSignIn: () => ipcRenderer.invoke(AuthIpcChannel.cancelSignIn),
-  // Rebuild the payload so only a string username crosses the bridge.
-  completeOnboarding: (input) =>
-    ipcRenderer.invoke(AuthIpcChannel.completeOnboarding, { username: String(input.username) }),
-  signOut: () => ipcRenderer.invoke(AuthIpcChannel.signOut),
-  retry: () => ipcRenderer.invoke(AuthIpcChannel.retry),
-  onStatusChange: (listener) => {
-    const wrapped = (_event: IpcRendererEvent, status: AuthStatus): void => listener(status);
-    ipcRenderer.on(AuthIpcChannel.statusChanged, wrapped);
-    return () => {
-      ipcRenderer.removeListener(AuthIpcChannel.statusChanged, wrapped);
-    };
-  }
-};
 
 // Payloads are rebuilt with only the expected keys; the main process validates them again.
 const storage: StorageApi = {
@@ -111,8 +93,6 @@ const vfs: VirtualDriveApi = {
 };
 
 const api: HyperdriveApi = {
-  checkBackendHealth: () => ipcRenderer.invoke(IpcChannel.backendHealth),
-  auth,
   storage,
   agent,
   cache,

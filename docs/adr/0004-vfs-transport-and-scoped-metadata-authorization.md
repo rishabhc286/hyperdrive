@@ -2,8 +2,8 @@
 
 - **Status:** accepted (Batch 8, 2026-11-23). The VFS ↔ agent transport stays. **Under release
   model C** ([ADR 0009](0009-release-model-c-local-only.md)) the backend metadata grants (`hdm_`)
-  are replaced by the agent reading metadata from the provider directly (proposed, roadmap
-  Batch 14).
+  are replaced by the agent reading metadata from the provider directly. **Done in Batch 14**
+  (direct mounts); the grant form remains only for the unsupported backend and the fixture checks.
 - **Context docs:** [virtual-drive.md](../virtual-drive.md), [ADR 0001](0001-local-agent-transport-and-content-boundary.md),
   [ADR 0002](0002-provider-access-token-delegation.md)
 

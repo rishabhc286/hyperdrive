@@ -8,7 +8,10 @@ import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
@@ -25,12 +28,20 @@ import java.util.regex.Pattern;
  * Creating a new mount, revoking, or an agent restart (memory only) makes every older capability
  * fail. The backend metadata grant ({@code hdm_...}) is held here for the mount and never returned
  * to the VFS.
+ *
+ * <p>Batch 14 (model C): a mount may instead be <b>direct</b>. It carries the connected accounts the
+ * desktop knows (no backend origin, no grant) and its metadata comes from the providers through the
+ * agent's own credentials. The grant form stays for the unsupported self-hosted backend and the
+ * fixture checks.
  */
 public final class MountRegistry {
 
     public static final Pattern GRANT = Pattern.compile("^hdm_[A-Za-z0-9_-]{43}$");
     static final Pattern CAPABILITY = Pattern.compile("^hdv_[A-Za-z0-9_-]{43}$");
     private static final SecureRandom RANDOM = new SecureRandom();
+
+    /** At most this many accounts in a direct mount. */
+    public static final int MAX_ACCOUNTS = 64;
 
     /** A live mount. {@code toString} never shows the grant. */
     public static final class Mount {
@@ -40,6 +51,8 @@ public final class MountRegistry {
         private final byte[] capabilityHash;
         private volatile String grant;
         private volatile Instant grantExpiresAt;
+        /** Direct (model C) mounts only; null for a backend-grant mount. */
+        private volatile List<MetadataSource.Account> accounts;
 
         Mount(long generation, UUID userId, URI backendOrigin, byte[] capabilityHash, String grant, Instant expiresAt) {
             this.generation = generation;
@@ -50,8 +63,24 @@ public final class MountRegistry {
             this.grantExpiresAt = expiresAt;
         }
 
+        Mount(long generation, UUID userId, byte[] capabilityHash, List<MetadataSource.Account> accounts) {
+            this(generation, userId, null, capabilityHash, null, null);
+            this.accounts = accounts;
+        }
+
         public long generation() {
             return generation;
+        }
+
+        /** True for a model C mount whose metadata comes straight from the providers. */
+        public boolean direct() {
+            return accounts != null;
+        }
+
+        /** The direct mount's accounts (empty for a backend-grant mount). */
+        public List<MetadataSource.Account> accounts() {
+            List<MetadataSource.Account> current = accounts;
+            return current == null ? List.of() : current;
         }
 
         String grant() {
@@ -109,10 +138,60 @@ public final class MountRegistry {
         return new Created(generation, capability);
     }
 
+    /**
+     * Batch 14: a direct mount for {@code userId} (the local profile) with the desktop's connected
+     * accounts. Replaces any existing mount.
+     */
+    public synchronized Created createDirect(UUID userId, List<MetadataSource.Account> accounts)
+            throws InvalidMountException {
+        if (userId == null) {
+            throw new InvalidMountException("invalid_request");
+        }
+        List<MetadataSource.Account> valid = validateAccounts(accounts);
+        byte[] raw = new byte[32];
+        RANDOM.nextBytes(raw);
+        String capability = "hdv_" + Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
+        long generation = nextGeneration++;
+        current = new Mount(generation, userId, sha256(capability), valid);
+        return new Created(generation, capability);
+    }
+
+    /** Batch 14: the desktop connected or reconnected an account while a direct mount is live. */
+    public synchronized void updateAccounts(long generation, List<MetadataSource.Account> accounts)
+            throws InvalidMountException {
+        if (current == null || current.generation != generation) {
+            throw new InvalidMountException("mount_not_found");
+        }
+        if (!current.direct()) {
+            throw new InvalidMountException("invalid_request");
+        }
+        current.accounts = validateAccounts(accounts);
+    }
+
+    static List<MetadataSource.Account> validateAccounts(List<MetadataSource.Account> accounts)
+            throws InvalidMountException {
+        if (accounts == null || accounts.size() > MAX_ACCOUNTS) {
+            throw new InvalidMountException("invalid_accounts");
+        }
+        Set<UUID> ids = new HashSet<>();
+        for (MetadataSource.Account a : accounts) {
+            if (a == null || a.id() == null || !ids.add(a.id())
+                    || !("GOOGLE_DRIVE".equals(a.provider()) || "DROPBOX".equals(a.provider()))
+                    || !(a.rootType() == null || "USER".equals(a.rootType()) || "TEAM".equals(a.rootType()))
+                    || !("CONNECTED".equals(a.status()) || "NEEDS_RECONNECT".equals(a.status()))) {
+                throw new InvalidMountException("invalid_accounts");
+            }
+        }
+        return List.copyOf(accounts);
+    }
+
     /** The desktop renews the short-lived backend grant while mounted. */
     public synchronized void renewGrant(long generation, String grant, Instant expiresAt) throws InvalidMountException {
         if (current == null || current.generation != generation) {
             throw new InvalidMountException("mount_not_found");
+        }
+        if (current.direct()) {
+            throw new InvalidMountException("invalid_request"); // a direct mount has no grant
         }
         validateGrant(grant, expiresAt);
         current.grant = grant;

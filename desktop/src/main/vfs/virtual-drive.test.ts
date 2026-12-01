@@ -7,7 +7,9 @@ import { parseActivity, readIssueFor, VirtualDriveCoordinator, type VirtualDrive
 
 const USER = '22222222-3333-4444-8555-666666666666';
 const CAP = `hdv_${'C'.repeat(43)}`;
-const GRANT = `hdm_${'G'.repeat(43)}`;
+const ACCOUNTS = [
+  { id: '11111111-2222-4333-8444-555555555555', provider: 'DROPBOX' as const, rootType: 'USER' as const, status: 'CONNECTED' as const }
+];
 const enc = new TextEncoder();
 
 function setup(overrides: Partial<VirtualDriveDeps> = {}) {
@@ -43,18 +45,15 @@ function setup(overrides: Partial<VirtualDriveDeps> = {}) {
       return { status: 200, body: enc.encode('{}') };
     })
   };
-  const issueGrant = vi.fn(async () => ({ grant: GRANT, expiresAt: new Date(Date.now() + 900_000).toISOString() }));
-  const revokeGrant = vi.fn(async () => undefined);
+  const mountAccounts = vi.fn(() => ACCOUNTS.map((a) => ({ ...a })));
   let saved = 'H';
   const deps: VirtualDriveDeps = {
     vfs,
     prerequisite: () => prerequisite,
     agent,
-    issueGrant,
-    revokeGrant,
+    mountAccounts,
     currentUserId: () => user,
     hasConnectedAccounts: async () => true,
-    backendOrigin: 'http://127.0.0.1:18080',
     driveLetterInUse: () => false,
     settings: { load: async () => saved, save: async (l) => void (saved = l) },
     ...overrides
@@ -65,8 +64,7 @@ function setup(overrides: Partial<VirtualDriveDeps> = {}) {
     vfs,
     agent,
     posts,
-    issueGrant,
-    revokeGrant,
+    mountAccounts,
     setUser: (u: string | null) => (user = u),
     setPrerequisite: (p: VirtualDrivePrerequisite | null) => (prerequisite = p),
     emitVfs: (e: VfsEvent) => listeners.forEach((l) => l(e))
@@ -89,14 +87,11 @@ describe('VirtualDriveCoordinator', () => {
     await vi.waitFor(() => expect(seen).toEqual(['signed-out', 'ready']));
   });
 
-  it('mounts with a scoped grant and capability, and never exposes them in status', async () => {
+  it('mounts directly with the connected accounts (no backend grant) and never exposes the capability', async () => {
     const t = setup();
     const status = await t.drive.mount();
     expect(status).toMatchObject({ state: 'mounted', driveLetter: 'H', phase: 'mounted', error: null });
-    expect(t.posts[0]).toEqual({
-      path: '/local/v1/vfs/mount',
-      body: { userId: USER, backendOrigin: 'http://127.0.0.1:18080', grant: GRANT, grantExpiresAt: expect.any(String) }
-    });
+    expect(t.posts[0]).toEqual({ path: '/local/v1/vfs/mount', body: { userId: USER, accounts: ACCOUNTS } });
     expect(t.vfs.mount).toHaveBeenCalledWith({ agentPort: 51234, capability: CAP, driveLetter: 'H' });
     expect(JSON.stringify(status)).not.toMatch(/hdv_|hdm_|51234/);
     expect(t.drive.mountedRoot()).toBe('H:\\');
@@ -106,22 +101,21 @@ describe('VirtualDriveCoordinator', () => {
     const t = setup({ driveLetterInUse: () => true });
     const status = await t.drive.mount();
     expect(status).toMatchObject({ state: 'failed', error: 'drive-letter-in-use' });
-    expect(t.issueGrant).not.toHaveBeenCalled();
+    expect(t.mountAccounts).not.toHaveBeenCalled();
     expect(t.vfs.mount).not.toHaveBeenCalled();
     expect(t.drive.mountedRoot()).toBeNull();
   });
 
-  it('cleans up the capability and grant when the native mount fails', async () => {
+  it('cleans up the capability when the native mount fails', async () => {
     const t = setup();
     t.vfs.mount.mockRejectedValueOnce(new VfsMountError('startup-timeout'));
     const status = await t.drive.mount();
     expect(status).toMatchObject({ state: 'failed', error: 'startup-timeout' });
     expect(t.posts.map((p) => p.path)).toEqual(['/local/v1/vfs/mount', '/local/v1/vfs/mount/revoke']);
-    expect(t.revokeGrant).toHaveBeenCalled();
     expect(t.vfs.unmount).toHaveBeenCalled();
   });
 
-  it('unmount stops the owned process, revokes the capability, then the grant', async () => {
+  it('unmount stops the owned process, then revokes the capability', async () => {
     const t = setup();
     await t.drive.mount();
     const order: string[] = [];
@@ -130,10 +124,9 @@ describe('VirtualDriveCoordinator', () => {
       order.push(path);
       return { status: 200, body: enc.encode('{}') };
     });
-    t.revokeGrant.mockImplementationOnce(async () => void order.push('grant'));
     const status = await t.drive.unmount();
     expect(status.state).toBe('ready');
-    expect(order).toEqual(['vfs', '/local/v1/vfs/mount/revoke', 'grant']);
+    expect(order).toEqual(['vfs', '/local/v1/vfs/mount/revoke']);
     expect(t.drive.mountedRoot()).toBeNull();
   });
 
@@ -156,14 +149,15 @@ describe('VirtualDriveCoordinator', () => {
     expect(t.posts.at(-1)?.path).toBe('/local/v1/vfs/mount/revoke');
   });
 
-  it('renews the grant with the current generation and unmounts when renewal fails', async () => {
-    const t = setup({ renewEveryMs: 15 });
+  it('sends a changed account list to the live mount (Batch 14), and nothing when not mounted', async () => {
+    const t = setup();
+    await t.drive.accountsChanged();
+    expect(t.posts).toHaveLength(0);
     await t.drive.mount();
-    await vi.waitFor(() => expect(t.posts.some((p) => p.path === '/local/v1/vfs/mount/grant')).toBe(true));
-    expect(t.posts.find((p) => p.path === '/local/v1/vfs/mount/grant')?.body).toMatchObject({ generation: 1, grant: GRANT });
-    t.issueGrant.mockRejectedValue(new Error('session gone'));
-    await vi.waitFor(async () => expect((await t.drive.status()).state).toBe('failed'));
-    expect(t.vfs.unmount).toHaveBeenCalled();
+    t.mountAccounts.mockReturnValueOnce([]);
+    await t.drive.accountsChanged();
+    expect(t.posts.at(-1)).toEqual({ path: '/local/v1/vfs/mount/accounts', body: { generation: 1, accounts: [] } });
+    expect((await t.drive.status()).state).toBe('mounted');
   });
 
   it('reports prerequisites, signed-out and no-accounts without mounting', async () => {
@@ -173,7 +167,7 @@ describe('VirtualDriveCoordinator', () => {
     t.setPrerequisite(null);
     t.setUser(null);
     expect((await t.drive.mount()).state).toBe('signed-out');
-    expect(t.issueGrant).not.toHaveBeenCalled();
+    expect(t.mountAccounts).not.toHaveBeenCalled();
     const none = setup({ hasConnectedAccounts: async () => false });
     expect((await none.drive.status()).state).toBe('no-accounts');
   });

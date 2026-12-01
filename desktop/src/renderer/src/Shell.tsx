@@ -1,21 +1,15 @@
 import { useState } from 'react';
-import type { SafeUser } from '../../shared/auth';
 import type { AgentApi } from '../../shared/agent';
 import type { StorageApi } from '../../shared/storage';
 import type { CacheApi } from '../../shared/cache';
 import type { StreamingApi } from '../../shared/streaming';
 import type { VirtualDriveApi } from '../../shared/vfs';
 import { useAgentStatus } from './useAgentStatus';
-import { BackendIndicator, BrandMark } from './BackendIndicator';
+import { BrandMark } from './BrandMark';
 import { SECTIONS, SectionView, type SectionId } from './sections';
-import type { BackendStatus } from './useBackendHealth';
 import { useConnectedAccounts, useConnection, useProviderAvailability } from './useStorage';
 
 export interface ShellProps {
-  readonly user: SafeUser;
-  readonly backendStatus: BackendStatus;
-  readonly onRecheckBackend: () => void;
-  readonly onSignOut: () => void;
   readonly storage: StorageApi;
   readonly cache: CacheApi;
   readonly streaming: StreamingApi;
@@ -25,8 +19,8 @@ export interface ShellProps {
   readonly pollIntervalMs?: number | undefined;
 }
 
-/** The signed-in application layout. */
-export function Shell({ user, backendStatus, onRecheckBackend, onSignOut, storage, agent, cache, streaming, vfs, pollIntervalMs }: ShellProps) {
+/** The application layout (Batch 14: no HyperDrive sign-in; accounts are connected directly). */
+export function Shell({ storage, agent, cache, streaming, vfs, pollIntervalMs }: ShellProps) {
   const agentState = useAgentStatus(agent);
   const [active, setActive] = useState<SectionId>('overview');
   // Owned here so a pending connection keeps polling while the user switches sections.
@@ -62,20 +56,10 @@ export function Shell({ user, backendStatus, onRecheckBackend, onSignOut, storag
       <div className="main">
         <header className="topbar">
           <span className="badge badge-dev">Development build</span>
-          <BackendIndicator status={backendStatus} />
-          <span className="account" aria-label="Signed in as">
-            @{user.username}
-          </span>
-          <button type="button" className="button button-secondary button-small" onClick={onSignOut}>
-            Sign out
-          </button>
         </header>
         <main className="content" id="content">
           <SectionView
             section={active}
-            user={user}
-            backendStatus={backendStatus}
-            onRecheckBackend={onRecheckBackend}
             onNavigate={setActive}
             storage={storage}
             cache={cache}

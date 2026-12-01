@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
@@ -10,38 +11,34 @@ import {
   type IpcMainInvokeEvent
 } from 'electron';
 import { AgentIpcChannel } from '../shared/agent';
-import { AuthIpcChannel } from '../shared/auth';
 import { StorageIpcChannel } from '../shared/storage';
-import { IpcChannel, type BackendHealth } from '../shared/backend-health';
 import { AgentManager } from './agent/agent-manager';
 import { resolveLaunchConfig } from './agent/launch-config';
 import { agentHttpGet, agentHttpPost, checkJava, isFile, randomSecret, spawnAgent } from './agent/node-runtime';
 import { ReadCoordinator } from './storage/read-coordinator';
-import { CacheCoordinator, endsCacheSession } from './storage/cache-coordinator';
+import { CacheCoordinator } from './storage/cache-coordinator';
 import { CacheKeyStore } from './storage/cache-key-store';
 import { CacheSettings } from './storage/cache-settings';
 import { CacheIpcChannel } from '../shared/cache';
-import { AuthManager, isTrustedAuthorizeUrl } from './auth/auth-manager';
-import { BackendApi } from './auth/backend-api';
-import { startLoopbackListener } from './auth/loopback';
-import { createTokenStore } from './auth/token-store';
-import { checkBackendHealth } from './backend-health';
-import { resolveBackendUrl } from './config';
-import { deviceName } from './device-name';
+import { AccountManager } from './accounts/account-manager';
+import { AccountStore } from './accounts/account-store';
+import { OAuthClient } from './accounts/oauth-client';
+import { resolveOAuthConfig, type OAuthConfig } from './accounts/oauth-config';
+import { startOAuthListener } from './accounts/oauth-loopback';
+import { loadOrCreateProfileId } from './accounts/profile';
 import {
   expectNoArgs,
   parseAccountPayload,
   parseBeginConnectionPayload,
   parseFileMetadataPayload,
   parseListFilesPayload,
-  parseOnboardingPayload,
   parseCacheBudgetPayload,
   parseStreamingSettingsPayload,
   parseTransactionPayload,
   parseVerifyReadPayload,
   parseDriveLetterPayload
 } from './ipc-validation';
-import { isTrustedStorageAuthorizeUrl, StorageManager } from './storage/storage-manager';
+import { StorageManager } from './storage/storage-manager';
 import { isTrustedRendererUrl, type RendererOrigin } from './security';
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -54,8 +51,6 @@ import { DriveSettings } from './vfs/drive-settings';
 import { StreamingSettingsStore } from './vfs/streaming-settings';
 import { StreamingIpcChannel } from '../shared/streaming';
 import { AgentUnavailableError } from './agent/agent-manager';
-import { SessionExpiredError } from './auth/auth-manager';
-import { BackendUnreachableError } from './auth/backend-api';
 
 // Set by electron-vite only while running `npm run dev`.
 const devServerUrl = app.isPackaged ? undefined : process.env['ELECTRON_RENDERER_URL'];
@@ -65,10 +60,19 @@ const rendererOrigin: RendererOrigin = {
   rendererFileUrl: pathToFileURL(rendererPath).href
 };
 
-const backendUrl = resolveBackendUrl(process.env);
-if (!backendUrl.ok) {
-  console.error(`[hyperdrive] ${backendUrl.error}`);
+// Batch 14 (model C): public OAuth client ids from build-time configuration; no backend, no secret.
+const oauthConfig = resolveOAuthConfig({
+  MAIN_VITE_HYPERDRIVE_GOOGLE_CLIENT_ID: import.meta.env.MAIN_VITE_HYPERDRIVE_GOOGLE_CLIENT_ID,
+  MAIN_VITE_HYPERDRIVE_DROPBOX_APP_KEY: import.meta.env.MAIN_VITE_HYPERDRIVE_DROPBOX_APP_KEY,
+  MAIN_VITE_HYPERDRIVE_DROPBOX_REDIRECT_PORTS: import.meta.env.MAIN_VITE_HYPERDRIVE_DROPBOX_REDIRECT_PORTS,
+  MAIN_VITE_HYPERDRIVE_DROPBOX_REDIRECT_HOST: import.meta.env.MAIN_VITE_HYPERDRIVE_DROPBOX_REDIRECT_HOST
+});
+for (const provider of ['GOOGLE_DRIVE', 'DROPBOX'] as const) {
+  if (!oauthConfig[provider]) console.warn(`[hyperdrive] ${provider} is not configured in this build (no client id).`);
 }
+
+/** The local profile id (cache and drive owner); known shortly after start. */
+let profileId: string | null = null;
 
 let mainWindow: BrowserWindow | null = null;
 
@@ -148,7 +152,6 @@ function handleTrusted(channel: string, handler: (args: unknown[]) => unknown): 
 }
 
 function registerIpc(
-  auth: AuthManager,
   storage: StorageManager,
   agent: AgentManager,
   reads: ReadCoordinator,
@@ -224,40 +227,6 @@ function registerIpc(
     mainWindow?.webContents.send(AgentIpcChannel.statusChanged, status);
   });
 
-  handleTrusted(IpcChannel.backendHealth, async (args): Promise<BackendHealth> => {
-    expectNoArgs(IpcChannel.backendHealth, args);
-    if (!backendUrl.ok) {
-      return { state: 'unavailable', reason: 'misconfigured' };
-    }
-    return checkBackendHealth(backendUrl.url);
-  });
-
-  handleTrusted(AuthIpcChannel.getStatus, (args) => {
-    expectNoArgs(AuthIpcChannel.getStatus, args);
-    return auth.getStatus();
-  });
-  handleTrusted(AuthIpcChannel.signIn, (args) => {
-    expectNoArgs(AuthIpcChannel.signIn, args);
-    // Runs in the background; progress is pushed via status events.
-    void auth.signInWithGoogle();
-  });
-  handleTrusted(AuthIpcChannel.cancelSignIn, (args) => {
-    expectNoArgs(AuthIpcChannel.cancelSignIn, args);
-    auth.cancelSignIn();
-  });
-  handleTrusted(AuthIpcChannel.completeOnboarding, (args) => {
-    const { username } = parseOnboardingPayload(AuthIpcChannel.completeOnboarding, args);
-    return auth.completeOnboarding(username);
-  });
-  handleTrusted(AuthIpcChannel.signOut, (args) => {
-    expectNoArgs(AuthIpcChannel.signOut, args);
-    return auth.signOut();
-  });
-  handleTrusted(AuthIpcChannel.retry, async (args) => {
-    expectNoArgs(AuthIpcChannel.retry, args);
-    await auth.initialize();
-  });
-
   handleTrusted(StorageIpcChannel.listAccounts, (args) => {
     expectNoArgs(StorageIpcChannel.listAccounts, args);
     return storage.listAccounts();
@@ -289,22 +258,9 @@ function registerIpc(
     return storage.revokeAndDisconnect(parseAccountPayload(StorageIpcChannel.revokeAndDisconnect, args).accountId);
   });
 
-  auth.onChange((status) => {
-    // Sign-out or session expiry: unmount the drive and revoke its capability and grant first.
-    if (endsCacheSession(status.phase)) void drive.teardown();
-    drive.refresh(); // signed in / out changes whether the drive can be mounted
-    if (status.phase === 'signed-in') cache.noteUser(status.user?.id ?? null);
-    if (status.phase !== 'signed-in') {
-      storage.reset();
-      // Drop every delegated provider credential held by the agent. Only a real sign-out or session
-      // expiry also purges the user's cached chunks and deletes the cache key (docs/cache.md).
-      void reads.reset({ endCache: endsCacheSession(status.phase) });
-    }
-    mainWindow?.webContents.send(AuthIpcChannel.statusChanged, status);
-  });
 }
 
-function createCacheCoordinator(auth: AuthManager, agent: AgentManager): CacheCoordinator {
+function createCacheCoordinator(agent: AgentManager): CacheCoordinator {
   const userData = app.getPath('userData');
   const keys = new CacheKeyStore(safeStorage, join(userData, 'cache-keys'));
   if (!keys.available) {
@@ -314,67 +270,71 @@ function createCacheCoordinator(auth: AuthManager, agent: AgentManager): CacheCo
     agent,
     keys,
     settings: new CacheSettings(join(userData, 'cache-settings.json')),
-    currentUserId: () => {
-      const status = auth.getStatus();
-      return status.phase === 'signed-in' ? (status.user?.id ?? null) : null;
-    }
+    currentUserId: () => profileId
   });
 }
 
-function createReadCoordinator(
-  api: BackendApi | null,
-  auth: AuthManager,
-  agent: AgentManager,
-  cache: CacheCoordinator
-): ReadCoordinator {
+/** The browser may only be sent to a configured provider's own authorize endpoint. */
+function isTrustedProviderAuthorizeUrl(candidate: string, config: OAuthConfig): boolean {
+  let url: URL;
+  try {
+    url = new URL(candidate);
+  } catch {
+    return false;
+  }
+  return Object.values(config).some(
+    (c) => c !== null && url.protocol === 'https:' && `${url.origin}${url.pathname}` === c.authorizeUrl && url.username === '' && url.password === '' && url.hash === ''
+  );
+}
+
+function createAccountManager(onAccountsChanged: () => void): AccountManager {
+  const store = new AccountStore(safeStorage, join(app.getPath('userData'), 'accounts'));
+  if (!store.available) {
+    console.warn('[hyperdrive] OS-level encryption is unavailable; cloud accounts can\'t be connected (tokens are never stored unencrypted).');
+  }
+  return new AccountManager({
+    config: oauthConfig,
+    store,
+    client: new OAuthClient((url, init) => fetch(url, init)),
+    startListener: startOAuthListener,
+    openExternal: async (url) => {
+      // Defense in depth: AccountManager built this URL; re-check right before opening.
+      if (!isTrustedProviderAuthorizeUrl(url, oauthConfig)) throw new Error('Refusing to open an untrusted URL');
+      await shell.openExternal(url);
+    },
+    randomUUID,
+    onAccountsChanged
+  });
+}
+
+function createReadCoordinator(accounts: AccountManager, agent: AgentManager, cache: CacheCoordinator): ReadCoordinator {
   return new ReadCoordinator({
     agent,
     cache,
-    issueCredential: async (accountId) => {
-      if (!api) throw new Error('Backend not configured');
-      return auth.withAccessToken((token) => api.issueReadCredential(token, accountId));
-    },
-    getFile: async (accountId, fileId) => {
-      if (!api) throw new Error('Backend not configured');
-      return auth.withAccessToken((token) => api.getFile(token, accountId, fileId));
-    }
+    issueCredential: (accountId, options) => accounts.credential(accountId, options)
   });
 }
 
 let mountedAgentInstance: string | null = null;
 
-function createStorageManager(
-  api: BackendApi | null,
-  auth: AuthManager,
-  reads?: ReadCoordinator,
-  onDisconnect?: () => Promise<unknown>
-): StorageManager {
+function createStorageManager(accounts: AccountManager, reads: ReadCoordinator, onDisconnect: () => Promise<unknown>): StorageManager {
   return new StorageManager({
-    // Disconnect unmounts the whole virtual drive (simplest safe behavior in Batch 8), then forgets
-    // the account's delegated credential and cached chunks.
+    accounts,
+    files: reads,
+    // Disconnect unmounts the whole virtual drive (simplest safe behavior since Batch 8), then forgets
+    // the account's delegated credential and always purges its cached chunks (owner decision 4a).
     onAccountDisconnected: async (accountId) => {
-      await onDisconnect?.().catch(() => undefined);
-      await (reads?.forgetAccount(accountId) ?? Promise.resolve());
-    },
-    api,
-    withAccessToken: (call) => auth.withAccessToken(call),
-    openExternal: async (url) => {
-      // Defense in depth: StorageManager already validated this; re-check right before opening.
-      if (!api || !(['GOOGLE_DRIVE', 'DROPBOX'] as const).some((p) => isTrustedStorageAuthorizeUrl(url, api.origin, p))) {
-        throw new Error('Refusing to open an untrusted URL');
-      }
-      await shell.openExternal(url);
+      await onDisconnect().catch(() => undefined);
+      await reads.forgetAccount(accountId);
     }
   });
 }
 
 function createVirtualDrive(
-  api: BackendApi | null,
-  auth: AuthManager,
+  accounts: AccountManager,
   agent: AgentManager,
   cache: CacheCoordinator,
-  streaming: StreamingSettingsStore,
-  listAccounts: () => Promise<boolean>
+  streaming: StreamingSettingsStore
 ): VirtualDriveCoordinator {
   const config = resolveVfsConfig({
     env: process.env,
@@ -395,13 +355,10 @@ function createVirtualDrive(
   // Development builds only: mirror the drive's diagnostics (status numbers and fixed codes; it never
   // prints secrets) to the main-process console. Packaged builds keep them in memory only.
   if (vfs && !app.isPackaged) vfs.log.onLine((line) => console.warn(`[hyperdrive-vfs] ${line}`));
-  // Batch 9: renews delegated provider credentials for mounted reads in the main process (no renderer).
+  // Batch 9/14: provider credentials for mounted reads from the account manager, main process only.
   const pump = new VfsCredentialPump({
     post: (path, body, timeoutMs, signal) => agent.post(path, body, timeoutMs, signal),
-    issueCredential: async (accountId) => {
-      if (!api) throw new BackendUnreachableError(false);
-      return auth.withAccessToken((token) => api.issueReadCredential(token, accountId));
-    }
+    issueCredential: (accountId, options) => accounts.credential(accountId, options)
   });
   return new VirtualDriveCoordinator({
     vfs,
@@ -418,28 +375,12 @@ function createVirtualDrive(
       instanceId: () => agent.instanceId(),
       post: (path, body, timeoutMs) => agent.post(path, body, timeoutMs)
     },
-    issueGrant: async () => {
-      if (!api) throw new BackendUnreachableError(false);
-      return auth.withAccessToken((token) => api.issueMetadataGrant(token));
-    },
-    revokeGrant: async () => {
-      if (!api || auth.getStatus().phase !== 'signed-in') return;
-      await auth.withAccessToken((token) => api.revokeMetadataGrant(token));
-    },
-    currentUserId: () => {
-      const status = auth.getStatus();
-      return status.phase === 'signed-in' ? (status.user?.id ?? null) : null;
-    },
-    hasConnectedAccounts: listAccounts,
-    backendOrigin: api?.origin ?? '',
+    mountAccounts: () => accounts.mountAccounts(),
+    currentUserId: () => profileId,
+    hasConnectedAccounts: async () => accounts.mountAccounts().length > 0,
     driveLetterInUse: (letter) => existsSync(`${letter}:\\`),
     settings: new DriveSettings(join(app.getPath('userData'), 'virtual-drive.json')),
-    classifyError: (error) => {
-      if (error instanceof SessionExpiredError) return 'session-expired';
-      if (error instanceof BackendUnreachableError) return 'backend-unreachable';
-      if (error instanceof AgentUnavailableError) return 'agent-unavailable';
-      return 'unknown';
-    }
+    classifyError: (error) => (error instanceof AgentUnavailableError ? 'agent-unavailable' : 'unknown')
   });
 }
 
@@ -473,26 +414,6 @@ function createAgentManager(): AgentManager {
   return manager;
 }
 
-function createAuthManager(api: BackendApi | null): AuthManager {
-  const store = createTokenStore(safeStorage, join(app.getPath('userData'), 'session', 'refresh-token.json'));
-  if (store.persistence === 'memory-only') {
-    console.warn('[hyperdrive] OS-level encryption is unavailable; sessions will not survive a restart.');
-  }
-  return new AuthManager({
-    api,
-    store,
-    startLoopback: startLoopbackListener,
-    openExternal: async (url) => {
-      // Defense in depth: AuthManager already validated this; re-check right before opening.
-      if (!api || !isTrustedAuthorizeUrl(url, api.origin)) {
-        throw new Error('Refusing to open an untrusted URL');
-      }
-      await shell.openExternal(url);
-    },
-    deviceName: deviceName()
-  });
-}
-
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
@@ -509,29 +430,33 @@ if (!app.requestSingleInstanceLock()) {
 
   void app.whenReady().then(() => {
     hardenWebContents();
-    const api = backendUrl.ok ? new BackendApi(backendUrl.url) : null;
-    const auth = createAuthManager(api);
     agent = createAgentManager();
-    const cache = createCacheCoordinator(auth, agent);
-    const reads = createReadCoordinator(api, auth, agent, cache);
-    let storage: StorageManager | null = null;
+    const cache = createCacheCoordinator(agent);
+    // Accounts changed (connected, reconnected, needs reconnect, removed): update the mounted drive.
+    const accounts = createAccountManager(() => {
+      void drive?.accountsChanged();
+      drive?.refresh();
+    });
+    const reads = createReadCoordinator(accounts, agent, cache);
     const agentForStreaming = agent;
     const streaming = new StreamingSettingsStore(join(app.getPath('userData'), 'streaming-settings.json'), {
       ready: () => agentForStreaming.snapshot().state === 'ready',
       post: (path, body, timeoutMs) => agentForStreaming.post(path, body, timeoutMs),
       status: async () => (await agentForStreaming.get('/local/v1/vfs/status', 2_000)).body
     });
-    const virtualDrive = createVirtualDrive(api, auth, agent, cache, streaming, async () => {
-      const result = await storage?.listAccounts();
-      return !result || !result.ok || result.value.length > 0;
-    });
+    const virtualDrive = createVirtualDrive(accounts, agent, cache, streaming);
     drive = virtualDrive;
     void virtualDrive.init();
-    storage = createStorageManager(api, auth, reads, () => virtualDrive.teardown());
-    registerIpc(auth, storage, agent, reads, cache, virtualDrive, streaming);
+    const storage = createStorageManager(accounts, reads, () => virtualDrive.teardown());
+    registerIpc(storage, agent, reads, cache, virtualDrive, streaming);
     mainWindow = createMainWindow();
-    void auth.initialize();
-    // The agent is independent of sign-in and of the remote backend; cloud browsing works without it.
+    // Local profile and stored accounts (no sign-in, no backend), then the agent.
+    void (async () => {
+      profileId = await loadOrCreateProfileId(join(app.getPath('userData'), 'profile.json')).catch(() => null);
+      cache.noteUser(profileId);
+      await accounts.init().catch(() => undefined);
+      virtualDrive.refresh();
+    })();
     void agent.start();
 
     app.on('activate', () => {

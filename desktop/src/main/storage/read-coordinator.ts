@@ -1,10 +1,18 @@
 import { createHash } from 'node:crypto';
-import type { ReadDiagnostic, ReadError, StorageFile, StorageProvider, VerifyReadRequest } from '../../shared/storage';
-import { MAX_READ_BYTES, PROVIDER_FILE_ID, UUID } from '../../shared/storage';
+import type {
+  FilePage,
+  ReadDiagnostic,
+  ReadError,
+  StorageError,
+  StorageFile,
+  StorageProvider,
+  VerifyReadRequest
+} from '../../shared/storage';
+import { MAX_READ_BYTES, PROVIDER_FILE_ID, UUID, isValidContinuation, isValidDirectory } from '../../shared/storage';
 import { BYPASS_REASONS, NOT_ADMITTED_REASONS, type CacheOutcome } from '../../shared/cache';
 import { AgentUnavailableError, type AgentPostPath, type AgentPostResponse } from '../agent/agent-manager';
-import { SessionExpiredError } from '../auth/auth-manager';
-import { ApiError, BackendUnreachableError, type ReadCredential } from '../auth/backend-api';
+import { AccountError, type ReadCredential } from '../accounts/account-manager';
+import { parseFile, parseFilePage } from './parse';
 
 /** The parts of AgentManager the coordinator needs (a double in tests). */
 export interface AgentPort {
@@ -14,10 +22,11 @@ export interface AgentPort {
 }
 
 export interface ReadCoordinatorDeps {
-  /** POST /accounts/{id}/read-credentials through the signed-in session (may throw ApiError etc.). */
-  readonly issueCredential: (accountId: string) => Promise<ReadCredential>;
-  /** Fresh metadata of the file to read (backend, ownership-checked). */
-  readonly getFile: (accountId: string, fileId: string) => Promise<StorageFile>;
+  /**
+   * Batch 14: a provider access token from the account manager (refreshed on this PC; may throw
+   * AccountError). `forceRefresh` after the provider rejected the previous one.
+   */
+  readonly issueCredential: (accountId: string, options?: { forceRefresh?: boolean }) => Promise<ReadCredential>;
   readonly agent: AgentPort;
   /** Batch 7 cache policy: key hand-off before reads, account purge on disconnect, purge on logout. */
   readonly cache?: {
@@ -33,6 +42,20 @@ interface Handle {
   readonly provider: StorageProvider;
   readonly instanceId: string;
   readonly retentionExpiresAt: number;
+}
+
+/** A file-browser call failed; `code` is what the renderer gets. */
+export class FilesError extends Error {
+  /** The precise read error behind it (for "Verify file read"), when known. */
+  readonly readCode: ReadError;
+  constructor(
+    readonly code: StorageError,
+    readCode?: ReadError
+  ) {
+    super(code);
+    this.name = 'FilesError';
+    this.readCode = readCode ?? filesToReadError(code);
+  }
 }
 
 /** Re-delegate when a handle has less than this left. */
@@ -78,9 +101,9 @@ export class ReadCoordinator {
     }
     let file: StorageFile;
     try {
-      file = await this.deps.getFile(accountId, fileId);
+      file = await this.fileMetadata(accountId, fileId);
     } catch (error) {
-      return fail(backendError(error));
+      return fail(error instanceof FilesError ? error.readCode : 'unknown');
     }
     // Only real, ordinary, downloadable files with a known size (needed for EOF semantics).
     if (file.kind !== 'FILE' || !file.canDownload || file.sizeBytes === null || file.providerFileId !== fileId) {
@@ -98,12 +121,13 @@ export class ReadCoordinator {
     // Best effort: without a cache session the agent simply serves the read uncached (and says so).
     await this.deps.cache?.ensureSession().catch(() => false);
 
+    let refresh = false;
     for (let attempt = 0; attempt < 2; attempt++) {
       let handle: Handle;
       try {
-        handle = await this.ensureHandle(accountId, attempt > 0);
+        handle = await this.ensureHandle(accountId, attempt > 0, refresh);
       } catch (error) {
-        return fail(error instanceof DelegationError ? error.code : backendError(error));
+        return fail(error instanceof DelegationError ? error.code : accountError(error));
       }
       const started = this.now();
       let response: AgentPostResponse & { instanceId: string };
@@ -123,11 +147,71 @@ export class ReadCoordinator {
       const code = errorCode(response);
       if (attempt === 0 && (code === 'credential_rejected' || code === 'credential_expired' || code === 'unknown_credential')) {
         this.handles.delete(accountId); // one controlled re-delegation, then give up
+        refresh = code === 'credential_rejected'; // the provider refused the token itself: refresh it
         continue;
       }
       return fail(readError(code));
     }
     return fail('credential-rejected');
+  }
+
+  /** Batch 14: one page of a folder, straight from the provider through the agent (model C). */
+  async listFiles(accountId: string, directory: string | null, continuation: string | null, signal?: AbortSignal): Promise<FilePage> {
+    if (!UUID.test(accountId) || (directory !== null && !isValidDirectory(directory)) || (continuation !== null && !isValidContinuation(continuation))) {
+      throw new FilesError('invalid-request');
+    }
+    const body = { directory, continuation, pageSize: 100 };
+    return parseFilePage(await this.withHandle(accountId, '/local/v1/files/list', body, signal));
+  }
+
+  /** Batch 14: one file's current metadata from the provider (model C). */
+  async fileMetadata(accountId: string, fileId: string, signal?: AbortSignal): Promise<StorageFile> {
+    if (!UUID.test(accountId) || !PROVIDER_FILE_ID.test(fileId)) throw new FilesError('invalid-request');
+    const file = parseFile(await this.withHandle(accountId, '/local/v1/files/get', { fileId }, signal));
+    if (file.providerFileId !== fileId) throw new FilesError('unknown');
+    return file;
+  }
+
+  /** Runs one agent metadata call with the account's handle; one controlled re-delegation. */
+  private async withHandle(
+    accountId: string,
+    path: '/local/v1/files/list' | '/local/v1/files/get',
+    body: Record<string, unknown>,
+    signal?: AbortSignal
+  ): Promise<unknown> {
+    const epoch = this.epochOf(accountId);
+    let refresh = false;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let handle: Handle;
+      try {
+        handle = await this.ensureHandle(accountId, attempt > 0, refresh);
+      } catch (error) {
+        const readCode = error instanceof DelegationError ? error.code : accountError(error);
+        throw new FilesError(error instanceof DelegationError ? readToFilesError(error.code) : accountStorageError(error), readCode);
+      }
+      let response: AgentPostResponse & { instanceId: string };
+      try {
+        response = await this.deps.agent.post(path, { handle: handle.handle, ...body }, 30_000, signal);
+      } catch {
+        throw new FilesError(signal?.aborted ? 'cancelled' : 'provider-unavailable');
+      }
+      if (this.epochOf(accountId) !== epoch) throw new FilesError('cancelled');
+      if (response.status === 200) {
+        try {
+          return JSON.parse(DECODER.decode(response.body)) as unknown;
+        } catch {
+          throw new FilesError('unknown');
+        }
+      }
+      const code = errorCode(response);
+      if (attempt === 0 && (code === 'credential_rejected' || code === 'credential_expired' || code === 'unknown_credential')) {
+        this.handles.delete(accountId);
+        refresh = code === 'credential_rejected';
+        continue;
+      }
+      throw new FilesError(filesError(code), readError(code));
+    }
+    throw new FilesError('needs-reconnect', 'credential-rejected');
   }
 
   /** Forget one account (disconnect): drop the handle here and its credential in the agent. */
@@ -168,7 +252,7 @@ export class ReadCoordinator {
     await this.deps.agent.restart().catch(() => undefined);
   }
 
-  private ensureHandle(accountId: string, force: boolean): Promise<Handle> {
+  private ensureHandle(accountId: string, force: boolean, refresh = false): Promise<Handle> {
     const existing = this.handles.get(accountId);
     const instance = this.deps.agent.instanceId();
     if (
@@ -182,17 +266,17 @@ export class ReadCoordinator {
     }
     const pending = this.renewals.get(accountId);
     if (pending) return pending;
-    const renewal = this.delegate(accountId).finally(() => {
+    const renewal = this.delegate(accountId, refresh).finally(() => {
       if (this.renewals.get(accountId) === renewal) this.renewals.delete(accountId);
     });
     this.renewals.set(accountId, renewal);
     return renewal;
   }
 
-  private async delegate(accountId: string): Promise<Handle> {
+  private async delegate(accountId: string, refresh: boolean): Promise<Handle> {
     if (this.deps.agent.instanceId() === null) throw new DelegationError('agent-unavailable');
     const epoch = this.epochOf(accountId);
-    const credential = await this.deps.issueCredential(accountId);
+    const credential = await this.deps.issueCredential(accountId, refresh ? { forceRefresh: true } : {});
     if (this.epochOf(accountId) !== epoch) throw new DelegationError('cancelled'); // never handed to the agent
     let response: AgentPostResponse & { instanceId: string };
     try {
@@ -311,6 +395,8 @@ function readError(code: string): ReadError {
   switch (code) {
     case 'not_found':
       return 'not-found';
+    case 'needs_reconnect':
+      return 'needs-reconnect';
     case 'forbidden':
       return 'forbidden';
     case 'unsupported_file':
@@ -347,16 +433,105 @@ function readError(code: string): ReadError {
   }
 }
 
-function backendError(error: unknown): ReadError {
-  if (error instanceof SessionExpiredError) return 'session-expired';
-  if (error instanceof BackendUnreachableError) return 'backend-unreachable';
-  if (error instanceof ApiError) {
-    if (error.code === 'content_permission_missing') return 'content-permission-missing';
-    if (error.code === 'account_needs_reconnect') return 'needs-reconnect';
-    if (error.status === 404) return 'not-found';
-    if (error.status === 401) return 'session-expired';
-    if (error.status === 429) return 'rate-limited';
-    if (error.status >= 500) return 'provider-unavailable';
+/** A credential the account manager couldn't provide → read error. */
+function accountError(error: unknown): ReadError {
+  if (error instanceof AccountError) {
+    switch (error.code) {
+      case 'not-found':
+        return 'not-found';
+      case 'needs-reconnect':
+        return 'needs-reconnect';
+      case 'content-permission-missing':
+        return 'content-permission-missing';
+      case 'rate-limited':
+        return 'rate-limited';
+      case 'provider-unavailable':
+        return 'provider-unavailable';
+    }
   }
   return 'unknown';
+}
+
+/** The same, for the file browser. */
+function accountStorageError(error: unknown): StorageError {
+  if (error instanceof AccountError) {
+    switch (error.code) {
+      case 'not-found':
+        return 'not-found';
+      case 'needs-reconnect':
+        return 'needs-reconnect';
+      case 'content-permission-missing':
+        return 'permission-denied';
+      case 'rate-limited':
+        return 'rate-limited';
+      case 'provider-unavailable':
+        return 'provider-unavailable';
+    }
+  }
+  return 'unknown';
+}
+
+/** Agent listing/metadata codes → renderer storage errors. */
+function filesError(code: string): StorageError {
+  switch (code) {
+    case 'not_found':
+      return 'not-found';
+    case 'forbidden':
+    case 'permission_missing':
+      return 'permission-denied';
+    case 'needs_reconnect':
+      return 'needs-reconnect';
+    case 'continuation_expired':
+      return 'continuation-expired';
+    case 'rate_limited':
+    case 'too_busy':
+    case 'too_many_credentials':
+      return 'rate-limited';
+    case 'unavailable':
+    case 'timeout':
+    case 'invalid_provider_response':
+    case 'response_too_large':
+    case 'provider_error':
+      return 'provider-unavailable';
+    case 'invalid_request':
+      return 'invalid-request';
+    case 'cancelled':
+      return 'cancelled';
+    default:
+      return 'unknown';
+  }
+}
+
+function readToFilesError(code: ReadError): StorageError {
+  switch (code) {
+    case 'not-found':
+    case 'needs-reconnect':
+    case 'rate-limited':
+    case 'provider-unavailable':
+    case 'cancelled':
+    case 'invalid-request':
+      return code;
+    case 'content-permission-missing':
+      return 'permission-denied';
+    case 'agent-unavailable':
+      return 'provider-unavailable';
+    default:
+      return 'unknown';
+  }
+}
+
+function filesToReadError(code: StorageError): ReadError {
+  switch (code) {
+    case 'not-found':
+    case 'needs-reconnect':
+    case 'rate-limited':
+    case 'provider-unavailable':
+    case 'cancelled':
+    case 'invalid-request':
+      return code;
+    case 'permission-denied':
+      return 'forbidden';
+    default:
+      return 'unknown';
+  }
 }

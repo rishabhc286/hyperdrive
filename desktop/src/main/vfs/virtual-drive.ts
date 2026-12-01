@@ -8,6 +8,7 @@ import type {
   VirtualDriveStatus
 } from '../../shared/vfs';
 import { DEFAULT_DRIVE_LETTER, isAllowedDriveLetter } from '../../shared/vfs';
+import type { MountAccount } from '../accounts/account-manager';
 import type { MountRequest, VfsEvent } from './vfs-manager';
 import { VfsMountError } from './vfs-manager';
 
@@ -17,7 +18,7 @@ export interface VirtualDriveAgentPort {
   loopbackPort(): number | null;
   instanceId(): string | null;
   post(
-    path: '/local/v1/vfs/mount' | '/local/v1/vfs/mount/grant' | '/local/v1/vfs/mount/revoke',
+    path: '/local/v1/vfs/mount' | '/local/v1/vfs/mount/accounts' | '/local/v1/vfs/mount/revoke',
     body: unknown,
     timeoutMs?: number
   ): Promise<{ status: number; body: Uint8Array }>;
@@ -30,26 +31,21 @@ export interface VfsPort {
   onEvent(listener: (event: VfsEvent) => void): () => void;
 }
 
-export interface MetadataGrant {
-  readonly grant: string;
-  readonly expiresAt: string;
-}
-
 export interface VirtualDriveDeps {
   readonly vfs: VfsPort | null;
   /** Why the drive can't work at all on this machine/build, or null. */
   readonly prerequisite: () => VirtualDrivePrerequisite | null;
   readonly agent: VirtualDriveAgentPort;
-  /** POST/DELETE /api/v1/metadata-grants with the signed-in session (may throw ApiError etc.). */
-  readonly issueGrant: () => Promise<MetadataGrant>;
-  readonly revokeGrant: () => Promise<void>;
+  /**
+   * Batch 14 (model C): the connected accounts for a direct mount. The agent reads their metadata
+   * from the providers itself; there is no backend grant to issue, renew or revoke.
+   */
+  readonly mountAccounts: () => MountAccount[];
+  /** The local profile id (cache and mount owner), or null before it is known. */
   readonly currentUserId: () => string | null;
   readonly hasConnectedAccounts: () => Promise<boolean>;
-  readonly backendOrigin: string;
   readonly driveLetterInUse: (letter: string) => boolean;
   readonly settings: { load(): Promise<string>; save(letter: string): Promise<void> };
-  /** Grant renewal interval (the grant lives 15 min). */
-  readonly renewEveryMs?: number;
   readonly classifyError?: (error: unknown) => VirtualDriveError;
   /** Batch 9: credential renewal for mounted reads (main process only; see credential-pump.ts). */
   readonly pump?: { start(generation: number): Promise<void>; stop(): void };
@@ -68,12 +64,12 @@ type Internal = 'idle' | 'mounting' | 'mounted' | 'unmounting' | 'failed';
 const DECODER = new TextDecoder();
 
 /**
- * Main-process owner of the virtual drive (Batch 8, content reads Batch 9). Mount: metadata grant
- * (backend, session) → mount capability (agent, launch secret) → hyperdrive-vfs.exe (stdin
- * bootstrap) → credential renewal pump for that generation. Unmount, logout, disconnect and app
- * shutdown run the reverse: stop the pump, stop admitting mounts, unmount the owned process, revoke
- * the capability in the agent (which ends every read handle), revoke the grant at the backend.
- * Nothing secret is kept after it's handed on, and nothing secret reaches the renderer.
+ * Main-process owner of the virtual drive (Batch 8, content reads Batch 9, model C Batch 14). Mount:
+ * direct mount with the connected accounts (agent, launch secret) → mount capability →
+ * hyperdrive-vfs.exe (stdin bootstrap) → credential pump for that generation. Unmount, disconnect
+ * and app shutdown run the reverse: stop the pump, stop admitting mounts, unmount the owned process,
+ * revoke the capability in the agent (which ends every read handle). Nothing secret is kept after
+ * it's handed on, and nothing secret reaches the renderer.
  */
 export class VirtualDriveCoordinator {
   private state: Internal = 'idle';
@@ -81,7 +77,6 @@ export class VirtualDriveCoordinator {
   private error: VirtualDriveError | null = null;
   private letter = DEFAULT_DRIVE_LETTER;
   private generation: number | null = null;
-  private renewTimer: ReturnType<typeof setInterval> | null = null;
   private closed = false;
   private pending: Promise<unknown> = Promise.resolve();
   private readonly listeners = new Set<(status: VirtualDriveStatus) => void>();
@@ -139,6 +134,20 @@ export class VirtualDriveCoordinator {
     return this.serialize(() => this.doUnmount());
   }
 
+  /**
+   * Batch 14: an account was connected, reconnected or changed status while mounted. The agent's
+   * direct mount gets the new list (a disconnect tears the drive down instead).
+   */
+  accountsChanged(): Promise<void> {
+    return this.serialize(async () => {
+      if (this.state !== 'mounted' || this.generation === null) return;
+      await this.deps.agent
+        .post('/local/v1/vfs/mount/accounts', { generation: this.generation, accounts: this.deps.mountAccounts() }, 10_000)
+        .catch(() => undefined);
+      this.emit();
+    });
+  }
+
   /** App shutdown: no new mounts are admitted afterwards. */
   async close(): Promise<void> {
     this.closed = true;
@@ -184,13 +193,7 @@ export class VirtualDriveCoordinator {
       await (this.deps.ensureCacheSession?.() ?? Promise.resolve(false)).catch(() => false);
       // Best effort too: a restarted agent starts from its own safe defaults.
       await (this.deps.applyStreaming?.() ?? Promise.resolve(false)).catch(() => false);
-      const grant = await this.deps.issueGrant();
-      const created = await this.deps.agent.post('/local/v1/vfs/mount', {
-        userId,
-        backendOrigin: this.deps.backendOrigin,
-        grant: grant.grant,
-        grantExpiresAt: grant.expiresAt
-      });
+      const created = await this.deps.agent.post('/local/v1/vfs/mount', { userId, accounts: this.deps.mountAccounts() });
       const body = parse(created.body);
       if (created.status !== 201 || typeof body['capability'] !== 'string' || typeof body['generation'] !== 'number') {
         throw new VfsMountError('agent-unavailable');
@@ -205,7 +208,6 @@ export class VirtualDriveCoordinator {
       }
       this.state = 'mounted';
       this.phase = 'mounted';
-      this.startRenewal();
       // Credentials for reads are obtained on demand by the agent's request, outside any React screen.
       void this.deps.pump?.start(body['generation']).catch(() => undefined);
       this.emit();
@@ -232,40 +234,11 @@ export class VirtualDriveCoordinator {
   /** Reverse order of mount; every step best effort, all of them always attempted. */
   private async cleanup(): Promise<void> {
     this.deps.pump?.stop(); // first: nothing obtained from now on reaches the agent
-    this.stopRenewal();
     await this.deps.vfs?.unmount().catch(() => undefined);
     if (this.generation !== null) {
       this.generation = null;
       await this.deps.agent.post('/local/v1/vfs/mount/revoke', {}, 10_000).catch(() => undefined);
     }
-    await this.deps.revokeGrant().catch(() => undefined);
-  }
-
-  private startRenewal(): void {
-    this.stopRenewal();
-    this.renewTimer = setInterval(() => {
-      void this.serialize(async () => {
-        if (this.state !== 'mounted' || this.generation === null) return;
-        try {
-          const grant = await this.deps.issueGrant();
-          const r = await this.deps.agent.post('/local/v1/vfs/mount/grant', {
-            generation: this.generation,
-            grant: grant.grant,
-            grantExpiresAt: grant.expiresAt
-          });
-          if (r.status !== 200) throw new VfsMountError('authorization-lost');
-        } catch (error) {
-          // Can't keep the backend authorization fresh (session ended, agent restarted…): unmount.
-          await this.cleanup();
-          this.fail(error instanceof VfsMountError ? error.code : (this.deps.classifyError?.(error) ?? 'authorization-lost'));
-        }
-      });
-    }, this.deps.renewEveryMs ?? 10 * 60_000);
-  }
-
-  private stopRenewal(): void {
-    if (this.renewTimer) clearInterval(this.renewTimer);
-    this.renewTimer = null;
   }
 
   private onVfsEvent(event: VfsEvent): void {

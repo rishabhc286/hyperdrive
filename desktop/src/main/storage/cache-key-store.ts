@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { promises as fsPromises } from 'node:fs';
 import { join } from 'node:path';
-import type { SafeStorageLike } from '../auth/token-store';
+import type { SafeStorageLike } from '../accounts/account-store';
 
 type FsLike = Pick<typeof fsPromises, 'readFile' | 'writeFile' | 'rename' | 'rm' | 'mkdir'>;
 
