@@ -2,7 +2,7 @@ import { promises as fsPromises } from 'node:fs';
 import { join } from 'node:path';
 import { sweepCacheRoot } from './cache-folder';
 
-type CleanupFs = Pick<typeof fsPromises, 'readFile' | 'readdir' | 'rm' | 'rmdir' | 'lstat'>;
+type CleanupFs = Pick<typeof fsPromises, 'open' | 'readdir' | 'rm' | 'rmdir' | 'lstat'>;
 
 export interface LegacyCleanupOptions {
   /** Electron userData (%APPDATA%\HyperDrive). */
@@ -37,12 +37,23 @@ export function isWrappedV1(text: string): boolean {
 }
 
 async function removeIfWrapped(file: string, fs: CleanupFs): Promise<'removed' | 'absent' | 'kept-unrecognized' | 'failed'> {
+  // One open handle for the type check, the size check and the read, so the file can't be swapped
+  // between checking and reading (CodeQL js/file-system-race).
+  let handle: Awaited<ReturnType<CleanupFs['open']>>;
+  try {
+    handle = await fs.open(file, 'r');
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EISDIR' ? 'kept-unrecognized' : 'absent';
+  }
   let text: string;
   try {
-    if (!(await fs.lstat(file)).isFile()) return 'kept-unrecognized';
-    text = await fs.readFile(file, 'utf8');
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size > 8192) return 'kept-unrecognized';
+    text = await handle.readFile({ encoding: 'utf8' });
   } catch {
-    return 'absent';
+    return 'kept-unrecognized';
+  } finally {
+    await handle.close().catch(() => undefined);
   }
   if (!isWrappedV1(text)) return 'kept-unrecognized';
   try {
