@@ -47,7 +47,10 @@ export const CACHE_READY: CacheStatusView = {
     bytesServedFromCache: 3000
   },
   bypasses: { provider_not_version_bound: 4 },
-  lastCleanup: null
+  lastCleanup: null,
+  folder: { path: 'C:\\Users\\me\\AppData\\Local\\HyperDrive\\cache', isDefault: true },
+  disk: { freeBytes: 200 * 1024 * 1024 * 1024, totalBytes: 1000 * 1024 * 1024 * 1024, reserveBytes: 10 * 1024 * 1024 * 1024 },
+  lowDisk: false
 };
 
 export const VFS_READY: VirtualDriveStatus = {
@@ -103,9 +106,23 @@ export function createMockCache() {
   return {
     getStatus: vi.fn<CacheApi['getStatus']>(() => Promise.resolve({ ok: true, value: CACHE_READY })),
     setBudget: vi.fn<CacheApi['setBudget']>((input) =>
-      Promise.resolve({ ok: true, value: { ...CACHE_READY, budgetBytes: input.budgetBytes } })
+      Promise.resolve({
+        ok: true,
+        value: {
+          status: { ...CACHE_READY, budgetBytes: input.budgetBytes },
+          requestedBytes: input.budgetBytes,
+          appliedBytes: input.budgetBytes,
+          clamped: null
+        }
+      })
     ),
-    clear: vi.fn<CacheApi['clear']>(() => Promise.resolve({ ok: true, value: { removed: 2, failed: 0 } }))
+    clear: vi.fn<CacheApi['clear']>(() => Promise.resolve({ ok: true, value: { removed: 2, failed: 0 } })),
+    changeFolder: vi.fn<CacheApi['changeFolder']>(() =>
+      Promise.resolve({
+        ok: true,
+        value: { changed: true, path: 'D:\\Data\\HyperDrive cache', isDefault: false, removed: 3, failed: 0, driveUnmounted: true }
+      })
+    )
   };
 }
 
@@ -130,7 +147,13 @@ export function createMockStorage() {
     revokeAndDisconnect: vi.fn<StorageApi['revokeAndDisconnect']>(() =>
       Promise.resolve({ ok: true, value: { revocation: 'confirmed' as const, reason: 'provider_confirmed', disconnected: true } })
     ),
-    verifyFileRead: vi.fn<StorageApi['verifyFileRead']>(() => Promise.resolve({ ok: false, error: 'agent-unavailable' }))
+    verifyFileRead: vi.fn<StorageApi['verifyFileRead']>(() => Promise.resolve({ ok: false, error: 'agent-unavailable' })),
+    removeAllAccounts: vi.fn<StorageApi['removeAllAccounts']>(() =>
+      Promise.resolve({
+        ok: true,
+        value: { accountsRemoved: 2, accountFilesFailed: 0, cacheFilesRemoved: 5, cacheFilesFailed: 0, agentReached: true, keysRemoved: true, profileReset: true }
+      })
+    )
   };
 }
 

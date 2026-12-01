@@ -6,6 +6,7 @@ import {
   parseAccountPayload,
   parseBeginConnectionPayload,
   parseCacheBudgetPayload,
+  parseCacheFolderPayload,
   parseStreamingSettingsPayload,
   parseFileMetadataPayload,
   parseListFilesPayload,
@@ -85,12 +86,21 @@ describe('storage IPC payload validation', () => {
     expect(() => parseVerifyReadPayload('c', [ok, ok])).toThrow(InvalidIpcPayloadError);
   });
 
-  it('accepts only a valid cache budget', () => {
+  it('accepts any whole, non-negative cache budget (main clamps it) and nothing else', () => {
     expect(parseCacheBudgetPayload('c', [{ budgetBytes: 0 }])).toEqual({ budgetBytes: 0 });
-    expect(parseCacheBudgetPayload('c', [{ budgetBytes: 256 * 1024 * 1024 }])).toEqual({ budgetBytes: 268435456 });
-    for (const bad of [{ budgetBytes: 1 }, { budgetBytes: -1 }, { budgetBytes: 1.5 }, { budgetBytes: '10' }, { budgetBytes: 2 ** 41 },
-      { budgetBytes: 0, path: 'C:\\' }, {}]) {
+    expect(parseCacheBudgetPayload('c', [{ budgetBytes: 1 }])).toEqual({ budgetBytes: 1 }); // clamped to 256 MiB in main
+    expect(parseCacheBudgetPayload('c', [{ budgetBytes: 2 ** 41 }])).toEqual({ budgetBytes: 2 ** 41 }); // clamped to 1 TiB
+    for (const bad of [{ budgetBytes: -1 }, { budgetBytes: 1.5 }, { budgetBytes: '10' }, { budgetBytes: 2 ** 51 },
+      { budgetBytes: Number.NaN }, { budgetBytes: 0, path: 'C:\\' }, {}]) {
       expect(() => parseCacheBudgetPayload('c', [bad])).toThrow(InvalidIpcPayloadError);
+    }
+  });
+
+  it('accepts only { useDefault: boolean } for the cache folder: the renderer never sends a path', () => {
+    expect(parseCacheFolderPayload('c', [{ useDefault: true }])).toEqual({ useDefault: true });
+    expect(parseCacheFolderPayload('c', [{ useDefault: false }])).toEqual({ useDefault: false });
+    for (const bad of [[{ useDefault: 'yes' }], [{ useDefault: false, path: 'D:\\' }], [{ path: 'D:\\' }], [], [{}]]) {
+      expect(() => parseCacheFolderPayload('c', bad)).toThrow(InvalidIpcPayloadError);
     }
   });
 

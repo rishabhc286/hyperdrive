@@ -37,6 +37,9 @@ import java.util.regex.Pattern;
  *       {@code .hdc}.</li>
  *   <li>Budget = sum of {@code .hdc} sizes + reserved temp bytes. Admission reserves first and evicts
  *       least-recently-used, unpinned entries; if that isn't enough the chunk isn't admitted.</li>
+ *   <li>Batch 15: admission also keeps 5 % of the volume (2–10 GiB) free on the cache's disk
+ *       ({@link DiskSpace}). It evicts LRU entries to stay above that reserve and otherwise refuses
+ *       the chunk ({@code low_disk}); the read itself is still served.</li>
  *   <li>Generations (global, per user, per account) are bumped by every purge; a fetch that started
  *       under an older generation can't publish (no late resurrection).</li>
  *   <li>The monitor lock covers only index updates, reservations, renames and deletes — never
@@ -98,11 +101,28 @@ public final class ChunkStore {
     }
 
     public record Snapshot(long budget, long encryptedBytes, long tempBytes, int entries, long overBudget, long evictions,
-            long corruptions, long startupRemoved, PurgeResult lastCleanup) {
+            long corruptions, long startupRemoved, PurgeResult lastCleanup, DiskSpace.Volume volume, long lowDiskSkips) {
+
+        /**
+         * Even after evicting the whole cache there wouldn't be room for one more chunk above the disk
+         * reserve: caching is paused (reads go on). While evicting can still make room, the cache just
+         * shrinks instead.
+         */
+        public boolean lowDisk() {
+            return volume != null && volume.usableBytes() + encryptedBytes
+                    < volume.reserveBytes() + CacheCrypto.OVERHEAD + ChunkCache.CHUNK_SIZE;
+        }
     }
 
+    /** A reservation, or why there is none ({@code cache_disabled}, {@code cache_full}, {@code low_disk}, ...). */
+    record Reserved(Reservation reservation, String refusal) {
+    }
+
+    private final Path cacheRoot;
     private final Path formatRoot;
     private final Consumer<String> log;
+    private final DiskSpace disk;
+    private long lowDiskSkips;
     private final LinkedHashMap<String, Entry> lru = new LinkedHashMap<>(256, 0.75f, true);
     private final Map<Path, Long> pendingDelete = new HashMap<>();
     private final Set<Path> activeTemps = new HashSet<>();
@@ -118,8 +138,19 @@ public final class ChunkStore {
     private PurgeResult lastCleanup;
 
     ChunkStore(Path cacheRoot, Consumer<String> log) {
+        this(cacheRoot, log, DiskSpace.SYSTEM);
+    }
+
+    ChunkStore(Path cacheRoot, Consumer<String> log, DiskSpace disk) {
+        this.cacheRoot = cacheRoot;
         this.formatRoot = cacheRoot.resolve(FORMAT_DIR);
         this.log = log;
+        this.disk = disk;
+    }
+
+    /** The cache volume as it is now; null when the folder's drive can't be reached (e.g. unplugged). */
+    DiskSpace.Volume volume() {
+        return disk.volume(cacheRoot);
     }
 
     // --- Startup reconciliation ----------------------------------------------------------------
@@ -246,9 +277,27 @@ public final class ChunkStore {
     // --- Admission -----------------------------------------------------------------------------
 
     /** Reserves space for one temp file, evicting LRU unpinned entries if needed; null if impossible. */
-    synchronized Reservation reserve(String userTag, String name, long bytes) {
+    Reservation reserve(String userTag, String name, long bytes) {
+        return tryReserve(userTag, name, bytes).reservation();
+    }
+
+    /**
+     * Reserves space for one temp file. Evicts least-recently-used unpinned entries to fit the budget
+     * and then to keep the disk reserve free; refuses with a reason when that isn't possible.
+     */
+    Reserved tryReserve(String userTag, String name, long bytes) {
+        DiskSpace.Volume volume = disk.volume(cacheRoot); // outside the lock: a file-system query
+        synchronized (this) {
+            return reserveLocked(userTag, name, bytes, volume);
+        }
+    }
+
+    private Reserved reserveLocked(String userTag, String name, long bytes, DiskSpace.Volume volume) {
         if (budget == 0) {
-            return null;
+            return new Reserved(null, "cache_disabled");
+        }
+        if (volume == null) {
+            return new Reserved(null, "cache_folder_unavailable");
         }
         Iterator<Entry> it = lru.values().iterator();
         while (usage() + bytes > budget && it.hasNext()) {
@@ -261,14 +310,34 @@ public final class ChunkStore {
             }
         }
         if (usage() + bytes > budget) {
-            return null;
+            return new Reserved(null, "cache_full");
+        }
+        // Disk reserve: other reservations will also land on this disk; evicted files give space back.
+        long deficit = volume.reserveBytes() + reservedBytes + bytes - volume.usableBytes();
+        Iterator<Entry> lowIt = lru.values().iterator();
+        while (deficit > 0 && lowIt.hasNext()) {
+            Entry e = lowIt.next();
+            if (e.pins == 0) {
+                lowIt.remove();
+                entryBytes -= e.size;
+                evictions++;
+                if (deleteQuietly(e.path)) {
+                    deficit -= e.size;
+                } else {
+                    pendingDelete.put(e.path, e.size);
+                }
+            }
+        }
+        if (deficit > 0) {
+            lowDiskSkips++;
+            return new Reserved(null, "low_disk");
         }
         byte[] suffix = new byte[8];
         RANDOM.nextBytes(suffix);
         Path temp = formatRoot.resolve(userTag).resolve(name + "." + HexFormat.of().formatHex(suffix) + ".tmp");
         reservedBytes += bytes;
         activeTemps.add(temp);
-        return new Reservation(bytes, temp);
+        return new Reserved(new Reservation(bytes, temp), null);
     }
 
     /**
@@ -516,13 +585,16 @@ public final class ChunkStore {
         return entryBytes + reservedBytes + pending;
     }
 
-    synchronized Snapshot snapshot() {
-        long pending = 0;
-        for (long s : pendingDelete.values()) {
-            pending += s;
+    Snapshot snapshot() {
+        DiskSpace.Volume volume = disk.volume(cacheRoot); // outside the lock
+        synchronized (this) {
+            long pending = 0;
+            for (long s : pendingDelete.values()) {
+                pending += s;
+            }
+            return new Snapshot(budget, entryBytes + pending, reservedBytes, lru.size(), Math.max(0, usage() - budget),
+                    evictions, corruptions, startupRemoved, lastCleanup, volume, lowDiskSkips);
         }
-        return new Snapshot(budget, entryBytes + pending, reservedBytes, lru.size(), Math.max(0, usage() - budget),
-                evictions, corruptions, startupRemoved, lastCleanup);
     }
 
     private static String key(String userTag, String name) {

@@ -34,6 +34,18 @@ class BootstrapTest {
         assertThat(b.toString()).doesNotContain(secret);
     }
 
+    @Test
+    void theCacheFolderDefaultsToTheDataDirectoryAndMayBeSetExplicitly() throws Exception {
+        String secret = AgentHarness.newSecret();
+        Bootstrap plain = Bootstrap.parse(AgentHarness.bootstrapJson(secret, temp.resolve("agent")));
+        assertThat(plain.cacheDir()).isEqualTo(temp.resolve("agent").resolve("cache"));
+        String cache = AgentHarness.JSON.writeValueAsString(temp.resolve("Local").resolve("HyperDrive").resolve("cache").toString());
+        Bootstrap chosen = Bootstrap.parse("{\"protocolVersion\":1,\"secret\":\"" + secret + "\",\"dataDir\":" + dir()
+                + ",\"cacheDir\":" + cache + "}");
+        assertThat(chosen.cacheDir()).isEqualTo(temp.resolve("Local").resolve("HyperDrive").resolve("cache"));
+        assertThat(chosen.dataDir()).isEqualTo(temp.resolve("agent"));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {
         "not json",
@@ -45,7 +57,10 @@ class BootstrapTest {
         "{\"protocolVersion\":1,\"secret\":\"SECRET\",\"dataDir\":DIR,\"extra\":true}",
         "{\"protocolVersion\":1,\"secret\":\"SECRET\",\"dataDir\":DIR,\"logLevel\":\"TRACE\"}",
         "{\"protocolVersion\":1,\"secret\":\"SECRET\",\"dataDir\":DIR,\"requestTimeoutMs\":5}",
-        "{\"protocolVersion\":\"1\",\"secret\":\"SECRET\",\"dataDir\":DIR}"
+        "{\"protocolVersion\":\"1\",\"secret\":\"SECRET\",\"dataDir\":DIR}",
+        "{\"protocolVersion\":1,\"secret\":\"SECRET\",\"dataDir\":DIR,\"cacheDir\":\"relative/cache\"}",
+        "{\"protocolVersion\":1,\"secret\":\"SECRET\",\"dataDir\":DIR,\"cacheDir\":\"\"}",
+        "{\"protocolVersion\":1,\"secret\":\"SECRET\",\"dataDir\":DIR,\"cacheDir\":7}"
     })
     void malformedBootstrapIsRejected(String template) {
         String line = template.replace("DIR", dir()).replace("SECRET", AgentHarness.newSecret());

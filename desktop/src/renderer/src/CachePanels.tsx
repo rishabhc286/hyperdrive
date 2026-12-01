@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { CacheApi, CacheBypassReason, CacheDisabledReason, CacheError, CacheStatusView } from '../../shared/cache';
-import { MAX_CACHE_BUDGET, MIN_CACHE_BUDGET } from '../../shared/cache';
+import type { CacheApi, CacheBudgetResult, CacheBypassReason, CacheDisabledReason, CacheError, CacheStatusView } from '../../shared/cache';
+import { DEFAULT_CACHE_BUDGET, MAX_CACHE_BUDGET, MIN_CACHE_BUDGET } from '../../shared/cache';
 import { formatSize } from './storage-format';
 
 const MIB = 1024 * 1024;
@@ -9,22 +9,29 @@ export const DISABLED_MESSAGES: Record<CacheDisabledReason, string> = {
   'key-unavailable': 'The cache key hasn’t reached the local agent yet. Reads are served without caching.',
   'key-protection-unavailable':
     'Windows-protected key storage isn’t available on this PC, so HyperDrive doesn’t store file contents on disk. Reads still work, uncached.',
-  'disabled-by-budget': 'The disk cache is turned off (limit set to 0). Reads are served without caching.',
+  'disabled-by-budget': 'The disk cache is turned off. Reads are streamed without storing anything.',
+  'low-disk': 'The cache drive is nearly full, so new pieces aren’t stored. Files still open and stream normally; caching resumes by itself when space is freed.',
+  'folder-unavailable': 'The cache folder’s drive can’t be reached (unplugged?). Reads still work, without caching.',
   'agent-unavailable': 'The local agent isn’t running.',
-  'signed-out': 'Sign in to use the cache.'
+  'signed-out': 'The cache is available once the app has finished starting.'
 };
 
 export const BYPASS_LABELS: Record<CacheBypassReason, string> = {
   provider_not_version_bound: 'Google Drive: reads can’t be pinned to a file version, so they’re never cached',
   version_unknown: 'No file version was known for the read',
   cache_key_unavailable: 'No cache key was available',
-  cache_disabled: 'Cache turned off'
+  cache_disabled: 'Cache turned off',
+  cache_folder_unavailable: 'The cache folder’s drive couldn’t be reached'
 };
 
 const ERRORS: Record<CacheError, string> = {
   'agent-unavailable': 'The local agent isn’t running, so cache information isn’t available.',
-  'signed-out': 'Sign in to see the cache.',
+  'signed-out': 'The cache isn’t ready yet. Try again in a moment.',
   'invalid-request': 'That value isn’t valid.',
+  'not-enough-disk': 'There isn’t enough free space on the cache drive for the smallest cache (256 MB). Free some space, choose another folder, or turn the cache off.',
+  'folder-not-allowed':
+    'That folder can’t hold the cache. Choose a folder on a local, fixed NTFS drive (not the HyperDrive drive, a network drive, a USB stick or a CD/DVD).',
+  'folder-not-writable': 'HyperDrive can’t write to that folder. Choose another one.',
   unknown: 'The cache status couldn’t be read.'
 };
 
@@ -56,7 +63,18 @@ function useCacheStatus(cache: CacheApi) {
   return { state, setState, reload: load };
 }
 
+/** The low-disk pause is shown as its own, highlighted state (Settings and Performance). */
+export const LOW_DISK_STATUS = 'Cache paused: low disk space';
+
 function CacheState({ view }: { view: CacheStatusView }) {
+  if (view.disabledReason === 'low-disk') {
+    return (
+      <p data-testid="cache-state" className="notice notice-warn" role="status">
+        <strong>{LOW_DISK_STATUS}</strong>
+        <span> — {DISABLED_MESSAGES['low-disk']}</span>
+      </p>
+    );
+  }
   return (
     <p data-testid="cache-state">
       Disk cache: {view.enabled ? 'On (encrypted)' : 'Off'}
@@ -147,12 +165,47 @@ export function CacheMetrics({ cache }: { cache: CacheApi }) {
   );
 }
 
-/** Settings: cache size limit and Clear cache (with confirmation). */
+const GIB = 1024 * MIB;
+
+/** Size presets (GB here means GiB, like the rest of the app's sizes). */
+export const CACHE_PRESETS: readonly { readonly label: string; readonly bytes: number }[] = [
+  { label: 'Off', bytes: 0 },
+  { label: '1 GB', bytes: GIB },
+  { label: '5 GB (default)', bytes: DEFAULT_CACHE_BUDGET },
+  { label: '20 GB', bytes: 20 * GIB },
+  { label: '50 GB', bytes: 50 * GIB },
+  { label: '100 GB', bytes: 100 * GIB }
+];
+
+/** Custom size in GB with up to two decimals ("0.25", "12", "1024"); null when malformed or zero. */
+export function parseCustomGb(text: string): number | null {
+  if (!/^\d{1,4}(\.\d{1,2})?$/.test(text.trim())) return null;
+  const bytes = Math.round(Number(text) * 1024) * MIB;
+  return bytes > 0 ? bytes : null;
+}
+
+export function clampMessage(result: CacheBudgetResult): string {
+  const applied = formatSize(result.appliedBytes);
+  switch (result.clamped) {
+    case 'min':
+      return `The smallest cache is ${formatSize(MIN_CACHE_BUDGET)}, so the limit was set to ${applied}.`;
+    case 'max':
+      return `The largest cache is ${formatSize(MAX_CACHE_BUDGET)}, so the limit was set to ${applied}.`;
+    case 'disk':
+      return `Only ${applied} fits on the cache drive (the cache’s current size plus the free space), so the limit was set to ${applied}.`;
+    default:
+      return result.appliedBytes === 0 ? 'Disk cache turned off. Reads are streamed without storing anything.' : `Cache limit set to ${applied}.`;
+  }
+}
+
+type Confirming = 'clear' | 'folder' | 'default-folder' | null;
+
+/** Settings: cache size limit (presets, custom, Off), folder, free space and Clear cache. */
 export function CacheSettingsPanel({ cache }: { cache: CacheApi }) {
   const { state, setState } = useCacheStatus(cache);
-  const [draft, setDraft] = useState<string | null>(null);
+  const [custom, setCustom] = useState('');
   const [message, setMessage] = useState<{ kind: 'info' | 'warn'; text: string } | null>(null);
-  const [confirming, setConfirming] = useState(false);
+  const [confirming, setConfirming] = useState<Confirming>(null);
   const [busy, setBusy] = useState(false);
 
   if (state.status === 'loading') return <p className="muted">Loading cache settings…</p>;
@@ -164,23 +217,26 @@ export function CacheSettingsPanel({ cache }: { cache: CacheApi }) {
     );
   }
   const view = state.view;
-  const value = draft ?? String(Math.round(view.budgetBytes / MIB));
-  const mib = /^\d{1,7}$/.test(value) ? Number(value) : NaN;
-  const bytes = mib * MIB;
-  const valid = Number.isSafeInteger(bytes) && (bytes === 0 || (bytes >= MIN_CACHE_BUDGET && bytes <= MAX_CACHE_BUDGET));
+  const locked = view.keyProtection === 'unavailable';
+  const customBytes = parseCustomGb(custom);
 
-  const save = async () => {
-    if (!valid || busy) return;
+  const refresh = async () => {
+    const refreshed = await cache.getStatus().catch(() => null);
+    if (refreshed?.ok) setState({ status: 'ready', view: refreshed.value });
+  };
+
+  const apply = async (bytes: number) => {
+    if (busy) return;
     setBusy(true);
     const result = await cache.setBudget({ budgetBytes: bytes }).catch(() => ({ ok: false as const, error: 'unknown' as const }));
     setBusy(false);
-    if (result.ok) {
-      setState({ status: 'ready', view: result.value });
-      setDraft(null);
-      setMessage({ kind: 'info', text: bytes === 0 ? 'Disk cache turned off.' : `Cache limit set to ${formatSize(bytes)}.` });
-    } else {
+    if (!result.ok) {
       setMessage({ kind: 'warn', text: ERRORS[result.error] });
+      return;
     }
+    setState({ status: 'ready', view: result.value.status });
+    setCustom('');
+    setMessage({ kind: result.value.clamped ? 'warn' : 'info', text: clampMessage(result.value) });
   };
 
   const clear = async () => {
@@ -188,7 +244,7 @@ export function CacheSettingsPanel({ cache }: { cache: CacheApi }) {
     setBusy(true);
     const result = await cache.clear().catch(() => ({ ok: false as const, error: 'unknown' as const }));
     setBusy(false);
-    setConfirming(false);
+    setConfirming(null);
     if (!result.ok) {
       setMessage({ kind: 'warn', text: `The cache couldn’t be cleared. ${ERRORS[result.error]}` });
       return;
@@ -199,61 +255,157 @@ export function CacheSettingsPanel({ cache }: { cache: CacheApi }) {
         ? { kind: 'warn', text: `Removed ${removed} cached chunk file(s); ${failed} couldn’t be deleted and will be retried.` }
         : { kind: 'info', text: `Cache cleared: removed ${removed} cached chunk file(s).` }
     );
-    const refreshed = await cache.getStatus().catch(() => null);
-    if (refreshed?.ok) setState({ status: 'ready', view: refreshed.value });
+    await refresh();
   };
+
+  const changeFolder = async (useDefault: boolean) => {
+    if (busy) return;
+    setBusy(true);
+    const result = await cache.changeFolder({ useDefault }).catch(() => ({ ok: false as const, error: 'unknown' as const }));
+    setBusy(false);
+    setConfirming(null);
+    if (!result.ok) {
+      setMessage({ kind: 'warn', text: `The cache folder wasn’t changed. ${ERRORS[result.error]}` });
+      return;
+    }
+    const r = result.value;
+    if (!r.changed) {
+      setMessage({ kind: 'info', text: 'The cache folder wasn’t changed.' });
+      return;
+    }
+    const parts = [`The cache now uses ${r.path}.`, `Removed ${r.removed} file(s) from the old folder.`];
+    if (r.failed > 0) parts.push(`${r.failed} couldn’t be deleted; they hold only encrypted data.`);
+    if (r.driveUnmounted) parts.push('The drive was unmounted: mount it again on Overview.');
+    setMessage({ kind: r.failed > 0 ? 'warn' : 'info', text: parts.join(' ') });
+    await refresh();
+  };
+
+  const presetSelected = (bytes: number) => view.budgetBytes === bytes;
 
   return (
     <article className="card" aria-labelledby="cache-settings-title">
       <h2 id="cache-settings-title">File cache</h2>
       <CacheState view={view} />
       <p className="muted small">
-        Pieces of files read through HyperDrive can be kept on this PC, encrypted, so repeat reads don’t download them
-        again. The cache isn’t offline access: you still need to be signed in with the account connected. Signing out
-        deletes your cached files and the key that encrypts them.
+        Pieces of Dropbox files read through HyperDrive can be kept on this PC, encrypted, so repeat reads don’t download
+        them again (Google Drive reads are never cached). The cache isn’t offline access: the account must still be
+        connected. “Remove all accounts from this PC” deletes the cache and the key that encrypts it.
       </p>
-      <label className="field-label" htmlFor="cache-budget">
-        Cache size limit (MiB; 0 turns it off, otherwise 256 – 1,048,576)
-      </label>
-      <input
-        id="cache-budget"
-        className="input"
-        inputMode="numeric"
-        value={value}
-        onChange={(e) => setDraft(e.target.value.trim())}
-        disabled={view.keyProtection === 'unavailable'}
-      />
-      {!valid && (
-        <p className="field-error" role="alert">
-          Enter 0, or a whole number of MiB from 256 to 1,048,576.
-        </p>
-      )}
+
+      <dl className="facts small" aria-label="Cache usage">
+        <dt>Used</dt>
+        <dd data-testid="cache-usage">
+          {formatSize(view.encryptedBytesOnDisk)} of {view.budgetBytes === 0 ? 'Off' : formatSize(view.budgetBytes)}
+          {view.overBudgetBytes > 0 ? ` (${formatSize(view.overBudgetBytes)} over while in use; removed when released)` : ''}
+        </dd>
+        <dt>Folder</dt>
+        <dd data-testid="cache-folder">
+          {view.folder.path || '—'}
+          {view.folder.isDefault ? ' (default)' : ''}
+        </dd>
+        <dt>Free on that drive</dt>
+        <dd data-testid="cache-disk">
+          {view.disk
+            ? `${formatSize(view.disk.freeBytes)} of ${formatSize(view.disk.totalBytes)}; the cache always leaves ${formatSize(view.disk.reserveBytes)} free`
+            : 'Unknown (the folder’s drive can’t be reached)'}
+        </dd>
+      </dl>
+
+      <fieldset className="fieldset" disabled={locked || busy}>
+        <legend className="field-label">Cache size limit</legend>
+        <div className="actions" role="group" aria-label="Cache size presets">
+          {CACHE_PRESETS.map((p) => (
+            <button
+              key={p.label}
+              type="button"
+              className={`button button-small ${presetSelected(p.bytes) ? '' : 'button-secondary'}`}
+              aria-pressed={presetSelected(p.bytes)}
+              onClick={() => void apply(p.bytes)}
+            >
+              {p.label}
+            </button>
+          ))}
+        </div>
+        <label className="field-label" htmlFor="cache-custom">
+          Custom size in GB (256 MB – 1 TB; larger than the drive allows is lowered)
+        </label>
+        <div className="actions">
+          <input
+            id="cache-custom"
+            className="input"
+            inputMode="decimal"
+            placeholder="e.g. 12.5"
+            value={custom}
+            onChange={(e) => setCustom(e.target.value.trim())}
+          />
+          <button type="button" className="button button-small" disabled={customBytes === null} onClick={() => customBytes !== null && void apply(customBytes)}>
+            Set
+          </button>
+        </div>
+        {custom !== '' && customBytes === null && (
+          <p className="field-error" role="alert">
+            Enter a size in GB, for example 0.5 or 20 (up to two decimals). To turn the cache off, choose Off.
+          </p>
+        )}
+      </fieldset>
+
       <div className="actions">
-        <button type="button" className="button button-small" disabled={!valid || busy || draft === null} onClick={() => void save()}>
-          Save limit
-        </button>
-        <button
-          type="button"
-          className="button button-secondary button-small"
-          disabled={busy || view.keyProtection === 'unavailable'}
-          onClick={() => setConfirming(true)}
-        >
+        <button type="button" className="button button-secondary button-small" disabled={busy || locked} onClick={() => setConfirming('clear')}>
           Clear cache…
         </button>
+        <button type="button" className="button button-secondary button-small" disabled={busy || locked} onClick={() => setConfirming('folder')}>
+          Change folder…
+        </button>
+        {!view.folder.isDefault && (
+          <button
+            type="button"
+            className="button button-secondary button-small"
+            disabled={busy || locked}
+            onClick={() => setConfirming('default-folder')}
+          >
+            Use default folder…
+          </button>
+        )}
       </div>
-      {confirming && (
+
+      {confirming === 'clear' && (
         <div className="confirm" role="group" aria-label="Confirm clearing the cache">
           <p className="small">
-            Delete all of your cached file pieces on this PC ({formatSize(view.encryptedBytesOnDisk)})? Your files in Google
-            Drive and Dropbox and your connected accounts aren’t affected. Deleting doesn’t securely erase the disk blocks; what
-            they held was encrypted.
+            Delete all cached file pieces on this PC ({formatSize(view.encryptedBytesOnDisk)})? Files that are open keep
+            working: a piece being read right now is deleted as soon as that read finishes. Your files in Google Drive and
+            Dropbox and your connected accounts aren’t affected. Deleting doesn’t securely erase the disk blocks; what they
+            held was encrypted.
           </p>
           <div className="actions">
             <button type="button" className="button button-small button-danger" disabled={busy} onClick={() => void clear()}>
               {busy ? 'Clearing…' : 'Clear cache'}
             </button>
-            <button type="button" className="button button-secondary button-small" disabled={busy} onClick={() => setConfirming(false)}>
+            <button type="button" className="button button-secondary button-small" disabled={busy} onClick={() => setConfirming(null)}>
               Keep cache
+            </button>
+          </div>
+        </div>
+      )}
+      {(confirming === 'folder' || confirming === 'default-folder') && (
+        <div className="confirm" role="group" aria-label="Confirm changing the cache folder">
+          <p className="small">
+            {confirming === 'folder' ? 'Choose a new folder for the cache? ' : 'Go back to the default cache folder? '}
+            The current cache ({formatSize(view.encryptedBytesOnDisk)}) is deleted, not moved, and the new folder starts
+            empty. The drive is unmounted and the local agent restarts; mount the drive again afterwards. Only a folder on
+            a local, fixed NTFS drive can be used (not the HyperDrive drive, a network drive or a USB stick); the cache goes
+            into a “HyperDrive cache” subfolder.
+          </p>
+          <div className="actions">
+            <button
+              type="button"
+              className="button button-small button-danger"
+              disabled={busy}
+              onClick={() => void changeFolder(confirming === 'default-folder')}
+            >
+              {busy ? 'Changing…' : confirming === 'folder' ? 'Choose folder' : 'Use default folder'}
+            </button>
+            <button type="button" className="button button-secondary button-small" disabled={busy} onClick={() => setConfirming(null)}>
+              Cancel
             </button>
           </div>
         </div>

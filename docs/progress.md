@@ -1,5 +1,34 @@
 # Progress
 
+## Batch 15: local cache controls and cleanup, model C (2026-12-01, in review)
+
+As ADR 0011 (no conflicts found). Details: [cache.md](cache.md#settings-location-and-cleanup-batch-15).
+
+- **Agent:**
+  - `read/DiskSpace` + `ChunkStore`: keeps 5 % of the cache drive free, 2–10 GiB (10 GiB cap: owner
+    decision 2026-12-01); evicts LRU first, else `low_disk`; `cache_folder_unavailable` when the
+    drive is gone. Settings and Performance show "Cache paused: low disk space".
+  - Status adds `disk` and `lowDisk`.
+  - Bootstrap `cacheDir` (the cache folder, chosen by the desktop).
+- **Desktop:**
+  - Cache in `%LOCALAPPDATA%\HyperDrive\cache` or a chosen folder (`storage/cache-folder`: rules,
+    sweep).
+  - Settings → File cache: usage, folder, free space, presets/custom/Off with clamping messages,
+    Clear, Change folder (clear, not move), low-disk notice.
+  - "Remove all accounts from this PC" (`local-data-reset`): drive, accounts, credentials, cache,
+    all keys, new profile id.
+  - Cleanup of the old sign-in file, old cache keys and the old Roaming cache
+    (`storage/legacy-cleanup`), only for exact old formats.
+- **Docs:** cache.md section, [cache-checklist.md](cache-checklist.md),
+  [privacy-notes.md](privacy-notes.md), ADR 0011 notes.
+- **Checks (local):**
+  - agent `mvnw verify` 187 passed (173 before);
+  - desktop typecheck, lint, vitest 290 passed (251 before), build OK;
+  - real WinFsp with the fixture provider: agent-mount-check 13/13, content-mount-check 44/44;
+  - real DPAPI key-protection-check 11/11.
+- **Not executed:** the Settings screen with the live app, a real full disk, a real folder change on
+  a mounted drive, Remove all with real accounts (manual checklist; needs live sign-in first).
+
 ## Batch 14: app sign-in integration, model C (2026-12-01, merged as PR #14; live sign-in not verified)
 
 Owner choices before coding (all as ADR 0010 / the standing rules): 1a (include the agent's provider

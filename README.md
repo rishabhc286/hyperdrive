@@ -22,6 +22,9 @@ to be downloaded in full first.
 > VLC (open/seek, headless). See
 > [docs/progress.md](docs/progress.md).
 
+> **Batch 15 (in review):** cache controls in Settings (size, Off, folder, Clear, low-disk pause) and
+> "Remove all accounts from this PC"; see [docs/cache.md](docs/cache.md#settings-location-and-cleanup-batch-15).
+>
 > **Batch 14 (merged; live sign-in not verified yet):** the app now connects Google Drive and Dropbox **itself**. There is no
 > HyperDrive sign-in and no backend; see [docs/sign-in.md](docs/sign-in.md) for setup and the live
 > test checklist. The backend below is kept but **unsupported** ([backend/README.md](backend/README.md)).

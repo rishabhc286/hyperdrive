@@ -5,6 +5,7 @@ import type { CacheApi } from '../../shared/cache';
 import type { StreamingApi } from '../../shared/streaming';
 import { StreamingMetrics, StreamingSettingsPanel } from './StreamingPanels';
 import { CacheMetrics, CacheSettingsPanel } from './CachePanels';
+import { RemoveAllAccountsCard } from './RemoveAllAccounts';
 import type { VirtualDriveApi } from '../../shared/vfs';
 import { VirtualDriveCard } from './VirtualDriveCard';
 import { CloudAccounts } from './CloudAccounts';
@@ -70,7 +71,15 @@ export function SectionView(props: SectionViewProps) {
     case 'performance':
       return <Performance cache={props.cache} streaming={props.streaming} />;
     case 'settings':
-      return <Settings agentStatus={props.agentStatus} cache={props.cache} streaming={props.streaming} />;
+      return (
+        <Settings
+          agentStatus={props.agentStatus}
+          cache={props.cache}
+          streaming={props.streaming}
+          storage={props.storage}
+          onAccountsRemoved={props.onReloadAccounts}
+        />
+      );
   }
 }
 
@@ -142,17 +151,22 @@ function Performance({ cache, streaming }: { cache: CacheApi; streaming: Streami
 function Settings({
   agentStatus,
   cache,
-  streaming
+  streaming,
+  storage,
+  onAccountsRemoved
 }: {
   agentStatus: AgentStatus | null;
   cache: CacheApi;
   streaming: StreamingApi;
+  storage: StorageApi;
+  onAccountsRemoved: () => void;
 }) {
   return (
     <section aria-labelledby="settings-title">
       <h1 id="settings-title">Settings</h1>
       <StreamingSettingsPanel streaming={streaming} />
       <CacheSettingsPanel cache={cache} />
+      <RemoveAllAccountsCard storage={storage} onRemoved={onAccountsRemoved} />
       <h2 className="subheading">About this build</h2>
       <dl className="facts">
         <dt>Build</dt>

@@ -18,7 +18,9 @@ const NOT_ADMITTED_LABELS: Record<CacheNotAdmittedReason, string> = {
   cache_full: 'not stored: the cache is full and nothing could be evicted',
   cache_invalidated: 'not stored: the cache was cleared while reading',
   cache_error: 'not stored: the chunk couldn’t be written',
-  cache_disabled: 'not stored: the cache is off'
+  cache_disabled: 'not stored: the cache is off',
+  low_disk: 'not stored: the cache drive is nearly full (caching paused)',
+  cache_folder_unavailable: 'not stored: the cache folder’s drive couldn’t be reached'
 };
 
 /** Whether the "Verify file read" diagnostic may be offered for this file. */

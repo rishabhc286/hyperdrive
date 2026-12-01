@@ -165,8 +165,9 @@ public final class Agent {
                 provider = new ProviderReader(endpoints, Duration.ofSeconds(5), providerRequestTimeout,
                         sleeper);
                 provider.perf(log::debug);
-                // Encrypted chunk cache under the agent's own data directory (inert until a key arrives).
-                cache = new ChunkCache(bootstrap.dataDir().resolve("cache"), provider, log::info);
+                // Encrypted chunk cache (inert until a key arrives). Batch 15: the folder comes from the
+                // bootstrap (default %LOCALAPPDATA%\HyperDrive\cache, chosen by the desktop).
+                cache = new ChunkCache(bootstrap.cacheDir(), provider, log::info);
                 reads = new ReadService(credentials, provider, cache);
                 broker = new CredentialBroker(credentials, clock);
                 providerMetadata = new ProviderMetadata(endpoints, Duration.ofSeconds(5), Duration.ofSeconds(20), sleeper);
@@ -482,6 +483,11 @@ public final class Agent {
         out.put("entryCount", st.store().entries());
         out.put("overBudgetBytes", st.store().overBudget());
         out.put("startupRemovedFiles", st.store().startupRemoved());
+        // Batch 15: free space on the cache's drive (null when the folder's drive can't be reached).
+        var volume = st.store().volume();
+        out.put("disk", volume == null ? null : Map.of("usableBytes", volume.usableBytes(), "totalBytes",
+                volume.totalBytes(), "reserveBytes", volume.reserveBytes()));
+        out.put("lowDisk", st.store().lowDisk());
         out.put("counters", st.counters());
         out.put("bypasses", st.bypasses());
         var last = st.store().lastCleanup();

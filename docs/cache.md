@@ -1,9 +1,143 @@
-# Local chunk cache (Batch 7; used by the mounted drive since Batch 9)
+# Local chunk cache (Batch 7; used by the mounted drive since Batch 9; settings Batch 15)
 
 The local agent keeps an **encrypted, bounded** cache of 4 MiB file chunks on this PC. It is a
 performance cache for reads that the agent can prove are bound to one exact file version. It is
-**not** an offline-access feature: every read, hit or miss, needs a signed-in HyperDrive session,
-a connected account and a valid delegated credential.
+**not** an offline-access feature: every read, hit or miss, needs a connected account and a valid
+access token for it. (Before Batch 14 it also needed a HyperDrive sign-in; that no longer exists.)
+
+> **Batch 15 summary (model C).** Where the cache lives, the Settings controls, low-disk behaviour
+> and "Remove all accounts" are described in [Settings, location and cleanup](#settings-location-and-cleanup-batch-15).
+> Some older sections below still say "logout" or "HyperDrive user": read them as "Remove all
+> accounts" and "local profile". Manual tests: [cache-checklist.md](cache-checklist.md). Privacy
+> wording: [privacy-notes.md](privacy-notes.md).
+
+## Settings, location and cleanup (Batch 15)
+
+Decisions: [ADR 0011](adr/0011-local-cache-model-c.md) (owner, 2026-12-01: 5 GiB default,
+256 MiB minimum, 1 TiB maximum, plus Off; keep encryption).
+
+### Where the cache lives
+
+| What | Where | Protection |
+| --- | --- | --- |
+| Encrypted chunks | **Default `%LOCALAPPDATA%\HyperDrive\cache\v1\…`** (not Roaming, so a roaming profile never copies it), or a `HyperDrive cache` subfolder of a folder the user picks | AES-256-GCM per chunk |
+| Cache key | `%APPDATA%\HyperDrive\cache-keys\<hash>.json`: **a different folder from the cache** | Windows DPAPI (Electron `safeStorage`), current Windows user |
+| Settings (size, folder) | `%APPDATA%\HyperDrive\cache-settings.json` | Not secret |
+
+The agent gets the folder at launch (`cacheDir` in its bootstrap). Moving the key and the cache
+apart means a copy of the cache folder alone (a backup, a disk image of that drive) has no key
+next to it; the key is also useless without the same Windows user's DPAPI secrets.
+
+### Settings → File cache
+
+- **Shows:** encrypted bytes used and the limit, the folder, free space on that drive and the
+  reserve the cache always leaves free.
+- **Size limit:** presets Off, 1, 5 (default), 20, 50 and 100 GB, or a custom size in GB (two
+  decimals). A new limit applies **at once**: lowering it evicts least-recently-used chunks
+  immediately.
+  - Values are **clamped, not refused**: under 256 MiB → 256 MiB, over 1 TiB → 1 TiB, over what the
+    drive can hold (the cache's current size plus the drive's free space) → that size, rounded down
+    to whole MiB. The screen says which happened.
+  - If the drive can't hold even 256 MiB, the change is refused with "not enough free space"; Off
+    always works.
+- **Off:** budget 0. Nothing is written; every read streams from the provider (Batch 6 path). The
+  existing chunks are evicted at once.
+- **Clear cache:** usable at any time, after a confirmation (see [Files in use](#files-in-use)).
+- **Change folder / Use default folder:** after a confirmation (see [Changing the folder](#changing-the-folder)).
+
+### The limit is never exceeded
+
+- Admission **reserves** a chunk's exact encrypted size before writing it and evicts LRU entries
+  until `stored + reserved + this chunk ≤ limit`; otherwise the chunk isn't stored (`cache_full`)
+  and the read is still served.
+- Chunks being read (**pinned**) are never evicted. The only time usage can be above the limit is
+  right after the user **lowers** it while a chunk is being read; that overage is shown and removed
+  when the read releases the chunk. Unit test: 72 reads (8 at a time) against a 3-chunk limit; usage
+  sampled after every read and the files on disk at the end never exceeded the limit.
+- **After a crash or restart** the agent rebuilds its accounting from the files on disk (there is no
+  separate index to get out of step): leftover `.tmp` files are deleted, each `.hdc` is counted at
+  its real size, recency comes from file times, and the current limit is applied oldest first.
+  Unit test: the restarted count equals the sum of the `.hdc` sizes exactly.
+
+### Low disk space
+
+- Before each chunk is written the agent checks the free space of the cache's drive. It always
+  leaves **5 % of the drive, at least 2 GiB and at most 10 GiB** free (ADR 0011; the 10 GiB cap is the owner's decision of 2026-12-01;
+  estimates, not measured). Examples: 2 GiB on a 40 GiB drive, 5 GiB on 100 GiB, 10 GiB on 1 TB.
+- If writing would cut into that reserve, it first evicts LRU chunks; if that isn't enough, the
+  chunk is **not stored** (`low_disk`) and the read is served normally from the bytes already
+  downloaded. While evicting can still make room the cache simply shrinks below its limit; once even
+  an empty cache would cut into the reserve, Settings → File cache and Performance show the
+  highlighted status **"Cache paused: low disk space"**. Caching resumes by itself when space returns.
+- If the folder's drive can't be reached at all (for example an unplugged drive), the cache is
+  bypassed (`cache_folder_unavailable`) and reads stream uncached.
+- A read never fails because of the cache.
+- **Free space shrinking after the limit was set** (other programs fill the drive): the limit the
+  user chose is not rewritten (owner decision 2026-12-01); the cache shrinks oldest-first to keep the
+  reserve free, then pauses.
+  Choosing a limit again is checked against the free space at that moment. Unit tests: a drive that
+  is nearly full from the start, and one that fills up after the limit was set (the reserve is never
+  cut into, every read returns exact bytes, caching resumes when space returns).
+
+### Files in use
+
+**Clear cache while files are open:** nothing waits and nothing breaks.
+- A chunk that is being read at that moment is deleted right after that read finishes (it is
+  "doomed"); new reads no longer see it.
+- A chunk still downloading can't be stored afterwards (generation counter): it is served and then
+  dropped.
+- Open handles keep working and simply miss the cache from then on.
+Unit test: a pinned chunk stays readable during Clear and is deleted on release; a fetch in flight
+during Clear is served but not stored.
+
+### Changing the folder
+
+**Safest behaviour chosen: clear, don't move** (ADR 0011). The cache is only a performance copy;
+moving gigabytes of encrypted files is slow and can fail halfway.
+1. The user confirms ("the current cache is deleted, not moved; the drive is unmounted; the local
+   agent restarts").
+2. The main process opens the folder picker (the renderer never sends a path).
+3. The folder is checked: local **fixed NTFS or ReFS** drive (Windows `Win32_LogicalDisk`
+   DriveType 3), not the HyperDrive drive, not a network, removable or optical drive, and writable
+   (HyperDrive creates its `HyperDrive cache` subfolder and a probe file). Otherwise nothing changes.
+4. The drive is unmounted, the choice is saved, and the agent restarts with the new folder, so
+   nothing can still be reading the old files.
+5. HyperDrive's own files (`v1\<32 hex>\*.hdc|*.tmp`) are deleted from the old folder; anything else
+   there is left alone, and folders are removed only when empty.
+No file data is lost: everything in the cache also exists at the provider.
+
+### Remove all accounts from this PC (replaces logout)
+
+One confirmed action in Settings, local only:
+1. unmount the drive;
+2. forget every account: stored (DPAPI-wrapped) refresh tokens deleted, access tokens dropped from
+   memory, connection attempts cancelled;
+3. drop every credential in the agent (cancels reads in flight);
+4. the agent deletes every chunk of the profile and forgets the key; then **every cache key file is
+   deleted** (cryptographic erasure of any leftover copy);
+5. a **new local profile id** is created;
+6. old files from earlier versions are cleaned up (below).
+Kept: settings without personal data (drive letter, cache size and folder, streaming). Nothing is
+revoked at Google or Dropbox; the confirmation says how to do that.
+
+### Cleanup of files from earlier versions
+
+At every start (and after Remove all), only when they match the old formats exactly:
+- `%APPDATA%\HyperDrive\session\refresh-token.json` (the old HyperDrive sign-in): deleted if it is
+  exactly `{"v":1,"data":"<base64>"}`.
+- `%APPDATA%\HyperDrive\cache-keys\<32 hex>.json` other than the current profile's key, same shape:
+  deleted (keys of the old HyperDrive user id).
+- The old Roaming cache `%APPDATA%\HyperDrive\agent\cache`: HyperDrive's chunk files swept as above.
+Anything else (other names, other content) is left in place. Only counts are logged.
+
+### What the cache never contains (secrets check)
+
+Confirmed by code and by a unit test (`ChunkCacheTest.theCacheFolderHoldsNoTokensKeysIdentifiersOrPlaintext`):
+no file name or file content in the cache folder contains the provider access token, the credential
+handle, the account id, the profile id, the provider file id, the revision, the cache key (raw,
+base64 or hex) or plaintext file content. Tokens live only in `accounts\` (refresh, DPAPI) and in
+memory (access); the cache key lives only in `cache-keys\` (DPAPI). The real-DPAPI check
+(`vfs/tests/key-protection-check.mjs`) also scans every cache file for plaintext.
 
 Related: [local-agent.md](local-agent.md#bounded-read-contract-batch-6) (the read contract),
 [ADR 0002](adr/0002-provider-access-token-delegation.md) (credential delegation) and
@@ -80,7 +214,8 @@ Every value is hashed with **HMAC-SHA-256** under a key derived from the user's 
 provider paths. Different users, different account connections and different revisions always
 produce different tags, so entries are never shared or merged across them.
 
-**Layout** (under the agent's data directory, `%APPDATA%\HyperDrive\agent` in development):
+**Layout** (under the cache folder: since Batch 15 `%LOCALAPPDATA%\HyperDrive\cache` by default, see above;
+before that `%APPDATA%\HyperDrive\agent\cache`):
 
 ```
 cache\v1\<user tag: 32 hex>\<account tag: 32 hex>-<chunk tag: 64 hex>.hdc
@@ -192,7 +327,10 @@ name, email or provider ID.
 
 | Event | What happens |
 | --- | --- |
-| **Logout / session expiry** | Reads are cancelled and delegated credentials cleared (Batch 6). The agent deletes **that user's** cache directory and drops the key, and the desktop deletes the wrapped key file. If the agent can't be reached, it's restarted; the files stay on disk, unreadable without the deleted key, and are deleted at the next cache session start. |
+| **Remove all accounts from this PC** (Batch 15; replaces logout) | Drive unmounted, all accounts and tokens forgotten, all credentials in the agent cleared, the profile's chunks deleted, **all** cache key files deleted, new profile id. See [above](#remove-all-accounts-from-this-pc-replaces-logout). |
+| **Change cache folder** (Batch 15) | Drive unmounted, agent restarted on the new folder, HyperDrive's files deleted from the old folder (not moved). |
+| **Low disk space** (Batch 15) | LRU chunks evicted to keep the reserve free; otherwise new chunks aren't stored. Reads go on. |
+| **Logout / session expiry** (before Batch 14) | Reads are cancelled and delegated credentials cleared (Batch 6). The agent deletes **that user's** cache directory and drops the key, and the desktop deletes the wrapped key file. If the agent can't be reached, it's restarted; the files stay on disk, unreadable without the deleted key, and are deleted at the next cache session start. |
 | **Disconnect account** | That account's credential is cleared and its reads cancelled. Its generation is bumped and its encrypted files deleted; other accounts are untouched. The key is **kept** (other accounts use it). If the agent can't confirm, the purge is persisted in `cache-settings.json` and retried at the next cache session, also after an app restart. A delegation or read still in flight is discarded and its credential cleared again. |
 | **Clear cache** (Settings, after confirmation) | All of the current user's encrypted files are deleted and the generation is bumped. The key is kept. Reads already being served finish from memory, but nothing they fetched is published. Credentials and remote files are untouched. |
 | **App restart** | Nothing is deleted. The wrapped key and the encrypted files persist; the key is handed to the new agent process. |
@@ -263,7 +401,9 @@ baseline to compare against.
 
 ## Manual verification (requires a real Dropbox app and Google client)
 
-Not executed yet; every test so far uses local fake providers.
+Superseded for Batch 15 by [cache-checklist.md](cache-checklist.md) (Settings, eviction, low disk,
+folder change, Remove all). The steps below still apply to cache eligibility; "Sign out" in step 7
+is now "Remove all accounts from this PC".
 
 1. **Dropbox miss then hit:** reconnect Dropbox with `files.content.read`. In Files, run **Verify
    file read** on a file larger than 8 MiB at offset 0, length 4,194,304.

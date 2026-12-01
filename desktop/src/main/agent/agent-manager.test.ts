@@ -110,6 +110,19 @@ function setup(overrides: Partial<AgentManagerDeps> = {}, makeChild: () => FakeC
   return { manager, spawn, httpGet, children, states };
 }
 
+describe('AgentManager: cache folder (Batch 15)', () => {
+  it('passes the current cache folder at every launch', async () => {
+    let folder = 'C:\\Users\\me\\AppData\\Local\\HyperDrive\\cache';
+    const { manager, children } = setup({ cacheDir: () => folder });
+    await manager.start();
+    expect(JSON.parse(children[0]!.written[0]!)).toMatchObject({ cacheDir: folder });
+    folder = 'D:\\Data\\HyperDrive cache';
+    await manager.restart();
+    expect(JSON.parse(children[1]!.written[0]!)).toMatchObject({ cacheDir: folder });
+    await manager.stop();
+  });
+});
+
 describe('AgentManager: startup', () => {
   it('starts one owned process, sends the secret only over stdin, and is ready after authenticated health', async () => {
     const { manager, spawn, httpGet, children, states } = setup();

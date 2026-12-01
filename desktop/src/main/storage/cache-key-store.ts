@@ -3,7 +3,7 @@ import { promises as fsPromises } from 'node:fs';
 import { join } from 'node:path';
 import type { SafeStorageLike } from '../accounts/account-store';
 
-type FsLike = Pick<typeof fsPromises, 'readFile' | 'writeFile' | 'rename' | 'rm' | 'mkdir'>;
+type FsLike = Pick<typeof fsPromises, 'readFile' | 'writeFile' | 'rename' | 'rm' | 'mkdir'> & Partial<Pick<typeof fsPromises, 'readdir'>>;
 
 /**
  * Per-user cache master keys (Batch 7). A random 32-byte key is wrapped with Electron safeStorage
@@ -54,9 +54,21 @@ export class CacheKeyStore {
     await this.fs.rm(this.fileFor(userId), { force: true });
   }
 
-  private fileFor(userId: string): string {
+  /** Batch 15, "Remove all accounts": every key file of ours in the folder (also older ones). */
+  async removeAll(): Promise<void> {
+    const names = await (this.fs.readdir?.(this.dir) ?? Promise.resolve([] as string[])).catch(() => [] as string[]);
+    for (const name of names) {
+      if (/^[0-9a-f]{32}\.json(\.tmp)?$/.test(name)) await this.fs.rm(join(this.dir, name), { force: true });
+    }
+  }
+
+  /** The key's file name for this profile (`<32 hex>.json`), so cleanup can tell old keys apart. */
+  static fileNameFor(userId: string): string {
     if (!/^[0-9a-f-]{36}$/i.test(userId)) throw new Error('invalid user id');
-    const name = createHash('sha256').update(`hyperdrive-cache-key-v1\0${userId}`).digest('hex').slice(0, 32);
-    return join(this.dir, `${name}.json`);
+    return `${createHash('sha256').update(`hyperdrive-cache-key-v1\0${userId}`).digest('hex').slice(0, 32)}.json`;
+  }
+
+  private fileFor(userId: string): string {
+    return join(this.dir, CacheKeyStore.fileNameFor(userId));
   }
 }

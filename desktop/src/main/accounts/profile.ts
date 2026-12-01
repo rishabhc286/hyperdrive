@@ -21,6 +21,15 @@ export async function loadOrCreateProfileId(
   } catch {
     // missing or unreadable: create a new one
   }
+  return replaceProfileId(filePath, fs, newId);
+}
+
+/** Batch 15, "Remove all accounts": a new random profile id, so nothing of the old one is reused. */
+export async function replaceProfileId(
+  filePath: string,
+  fs: FsLike = fsPromises,
+  newId: () => string = randomUUID
+): Promise<string> {
   const id = newId();
   await fs.mkdir(dirname(filePath), { recursive: true });
   const temp = `${filePath}.tmp`;

@@ -1,6 +1,7 @@
 import { promises as fsPromises } from 'node:fs';
 import { dirname } from 'node:path';
 import { DEFAULT_CACHE_BUDGET, isValidCacheBudget } from '../../shared/cache';
+import { isPlainDrivePath } from './cache-folder';
 
 type FsLike = Pick<typeof fsPromises, 'readFile' | 'writeFile' | 'rename' | 'mkdir'>;
 
@@ -11,11 +12,14 @@ interface State {
   budgetBytes: number;
   /** Disconnected accounts whose cached chunks the agent hasn't confirmed deleting yet. */
   pendingAccountPurges: string[];
+  /** Batch 15: the folder the user picked for the cache, or null for the default. */
+  cacheFolder: string | null;
 }
 
 /**
- * Desktop cache settings (not secrets): the user-chosen budget, and account purges still owed
- * after a disconnect while the agent was unavailable. Persisted so a restart doesn't forget them.
+ * Desktop cache settings (not secrets): the user-chosen budget and cache folder, and account purges
+ * still owed after a disconnect while the agent was unavailable. Persisted so a restart doesn't
+ * forget them.
  */
 export class CacheSettings {
   private state: State | null = null;
@@ -35,6 +39,21 @@ export class CacheSettings {
     await this.save({ ...state, budgetBytes: bytes });
   }
 
+  async cacheFolder(): Promise<string | null> {
+    return (await this.load()).cacheFolder;
+  }
+
+  /** The folder as last loaded (call `cacheFolder()` once at startup first); null = default. */
+  cacheFolderSync(): string | null {
+    return this.state?.cacheFolder ?? null;
+  }
+
+  async setCacheFolder(folder: string | null): Promise<void> {
+    if (folder !== null && !isPlainDrivePath(folder)) throw new Error('invalid folder');
+    const state = await this.load();
+    await this.save({ ...state, cacheFolder: folder });
+  }
+
   async pendingAccountPurges(): Promise<string[]> {
     return [...(await this.load()).pendingAccountPurges];
   }
@@ -47,12 +66,13 @@ export class CacheSettings {
 
   private async load(): Promise<State> {
     if (this.state) return this.state;
-    let state: State = { budgetBytes: DEFAULT_CACHE_BUDGET, pendingAccountPurges: [] };
+    let state: State = { budgetBytes: DEFAULT_CACHE_BUDGET, pendingAccountPurges: [], cacheFolder: null };
     try {
       const parsed = JSON.parse(await this.fs.readFile(this.file, 'utf8')) as {
         v?: unknown;
         budgetBytes?: unknown;
         pendingAccountPurges?: unknown;
+        cacheFolder?: unknown;
       };
       if (parsed.v === 1) {
         const pending = Array.isArray(parsed.pendingAccountPurges)
@@ -60,7 +80,8 @@ export class CacheSettings {
           : [];
         state = {
           budgetBytes: isValidCacheBudget(parsed.budgetBytes) ? parsed.budgetBytes : DEFAULT_CACHE_BUDGET,
-          pendingAccountPurges: pending.slice(-MAX_PENDING)
+          pendingAccountPurges: pending.slice(-MAX_PENDING),
+          cacheFolder: isPlainDrivePath(parsed.cacheFolder) ? parsed.cacheFolder : null
         };
       }
     } catch {

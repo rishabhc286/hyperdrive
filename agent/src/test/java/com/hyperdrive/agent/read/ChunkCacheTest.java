@@ -411,6 +411,336 @@ class ChunkCacheTest {
         assertThat(store.snapshot().tempBytes()).isZero();
     }
 
+    // --- Batch 15: limit, Off, low disk, folder, accounting ----------------------------------
+
+    /** A disk whose free space the test sets; null volume = the folder's drive is gone. */
+    static final class FakeDisk implements DiskSpace {
+        volatile long usable = 500L * 1024 * 1024 * 1024;
+        volatile long total = 1000L * 1024 * 1024 * 1024; // reserve = 10 GiB (capped)
+        volatile boolean gone;
+
+        @Override
+        public Volume volume(Path path) {
+            return gone ? null : new Volume(usable, total);
+        }
+
+        long reserve() {
+            return DiskSpace.reserveFor(total);
+        }
+    }
+
+    private ChunkCache cacheOn(String dir, FakeDisk disk) {
+        ChunkCache c = new ChunkCache(temp.resolve(dir), source, m -> { }, disk);
+        c.startSession(user, key, false);
+        return c;
+    }
+
+    private static long hdcBytes(Path root) throws Exception {
+        if (!Files.exists(root)) {
+            return 0;
+        }
+        try (Stream<Path> s = Files.walk(root)) {
+            return s.filter(p -> p.getFileName().toString().endsWith(".hdc")).mapToLong(p -> p.toFile().length()).sum();
+        }
+    }
+
+    @Test
+    void theReserveIsFivePercentOfTheVolumeBetweenTwoAndTenGib() {
+        long gib = 1024L * 1024 * 1024;
+        assertThat(DiskSpace.reserveFor(10 * gib)).isEqualTo(2 * gib); // floor (5 % would be 0.5 GiB)
+        assertThat(DiskSpace.reserveFor(40 * gib)).isEqualTo(2 * gib); // exactly 5 %
+        assertThat(DiskSpace.reserveFor(100 * gib)).isEqualTo(5 * gib); // 5 %
+        assertThat(DiskSpace.reserveFor(200 * gib)).isEqualTo(10 * gib); // exactly the cap
+        assertThat(DiskSpace.reserveFor(1000 * gib)).isEqualTo(10 * gib); // capped (5 % would be 50 GiB)
+        assertThat(DiskSpace.reserveFor(16L * 1024 * gib)).isEqualTo(10 * gib);
+    }
+
+    @Test
+    void lowDiskEvictsLeastRecentlyUsedFirstThenStopsCachingButStillServesReads() throws Exception {
+        FakeDisk disk = new FakeDisk();
+        ChunkCache c = cacheOn("cache-low", disk);
+        try {
+            int entry = 1000 + CacheCrypto.OVERHEAD;
+            for (String id : List.of("id:d1", "id:d2", "id:d3", "id:d4")) {
+                source.content.put(id + "@" + REV1, file(1000, id.hashCode()));
+            }
+            c.read(box, "id:d1", REV1, 1000, 0, 1000, new CancelToken());
+            c.read(box, "id:d2", REV1, 1000, 0, 1000, new CancelToken());
+            // Free space just under the reserve plus one entry: one LRU entry (d1) is evicted, d3 stored.
+            disk.usable = disk.reserve() + entry / 2;
+            ChunkCache.Served d3 = c.read(box, "id:d3", REV1, 1000, 0, 1000, new CancelToken());
+            assertThat(d3.notAdmittedReason()).isNull();
+            assertThat(c.read(box, "id:d2", REV1, 1000, 0, 1000, new CancelToken()).outcome()).isEqualTo(ChunkCache.Outcome.HIT);
+            assertThat(c.status().store().entries()).isEqualTo(2);
+
+            // The disk is (almost) full: everything evictable goes, the chunk isn't stored, the read works.
+            disk.usable = 10;
+            byte[] expected = file(1000, "id:d4".hashCode());
+            ChunkCache.Served d4 = c.read(box, "id:d4", REV1, 1000, 0, 1000, new CancelToken());
+            assertThat(d4.data()).isEqualTo(expected);
+            assertThat(d4.notAdmittedReason()).isEqualTo("low_disk");
+            assertThat(hdcBytes(temp.resolve("cache-low"))).isZero();
+            assertThat(c.status().enabled()).isFalse();
+            assertThat(c.status().disabledReason()).isEqualTo("low_disk");
+            assertThat(c.status().counters()).containsEntry("lowDiskSkips", 1L);
+
+            disk.usable = disk.reserve() * 2; // space came back: caching resumes by itself
+            assertThat(c.status().disabledReason()).isNull();
+            assertThat(c.read(box, "id:d4", REV1, 1000, 0, 1000, new CancelToken()).notAdmittedReason()).isNull();
+        } finally {
+            c.shutdown();
+        }
+    }
+
+    /**
+     * A disk whose free space reacts to the cache like a real one: free = what other programs left
+     * free minus the cache's own files. Tests change {@code freeWithoutCache} to fill or free the disk.
+     */
+    static final class RealisticDisk implements DiskSpace {
+        final Path cacheRoot;
+        final long total = 1000L * 1024 * 1024 * 1024; // reserve = 10 GiB (capped)
+        volatile long freeWithoutCache;
+
+        RealisticDisk(Path cacheRoot, long freeWithoutCache) {
+            this.cacheRoot = cacheRoot;
+            this.freeWithoutCache = freeWithoutCache;
+        }
+
+        @Override
+        public Volume volume(Path path) {
+            try {
+                return new Volume(Math.max(0, freeWithoutCache - hdcBytes(cacheRoot)), total);
+            } catch (Exception e) {
+                return null;
+            }
+        }
+
+        long reserve() {
+            return DiskSpace.reserveFor(total);
+        }
+
+        /** The disk reserve is never cut into by the cache. */
+        boolean reserveKept() throws Exception {
+            return freeWithoutCache - hdcBytes(cacheRoot) >= reserve();
+        }
+    }
+
+    @Test
+    void aNearlyFullDriveFromTheStartStoresNothingAndEveryReadStillWorks() throws Exception {
+        int entry = 1000 + CacheCrypto.OVERHEAD;
+        Path root = temp.resolve("cache-nearly-full");
+        // Room for less than one chunk above the reserve, and the cache is empty.
+        RealisticDisk disk = new RealisticDisk(root, DiskSpace.reserveFor(1000L * 1024 * 1024 * 1024) + entry / 2);
+        ChunkCache c = new ChunkCache(root, source, m -> { }, disk);
+        c.startSession(user, key, false);
+        try {
+            assertThat(c.status().store().lowDisk()).isTrue();
+            assertThat(c.status().disabledReason()).isEqualTo("low_disk");
+            for (int i = 0; i < 5; i++) {
+                byte[] f = file(1000, 70 + i);
+                source.content.put("id:nf" + i + "@" + REV1, f);
+                ChunkCache.Served s = c.read(box, "id:nf" + i, REV1, 1000, 0, 1000, new CancelToken());
+                assertThat(s.data()).isEqualTo(f);
+                assertThat(s.notAdmittedReason()).isEqualTo("low_disk");
+                assertThat(disk.reserveKept()).isTrue();
+            }
+            assertThat(hdcBytes(root)).isZero();
+            assertThat(c.status().store().tempBytes()).isZero();
+            assertThat(c.status().counters()).containsEntry("lowDiskSkips", 5L);
+            assertThat(c.status().store().budget()).isEqualTo(ChunkStore.DEFAULT_BUDGET); // the limit itself is untouched
+        } finally {
+            c.shutdown();
+        }
+    }
+
+    @Test
+    void whenFreeSpaceShrinksAfterTheLimitWasSetTheCacheShrinksInsteadOfFillingTheDisk() throws Exception {
+        int entry = 1000 + CacheCrypto.OVERHEAD;
+        Path root = temp.resolve("cache-shrinking");
+        RealisticDisk disk = new RealisticDisk(root, 0);
+        disk.freeWithoutCache = disk.reserve() + 20L * entry; // plenty of room at first
+        ChunkCache c = new ChunkCache(root, source, m -> { }, disk);
+        c.startSession(user, key, false);
+        c.store().setBudgetForTest(8L * entry); // the limit the user set
+        try {
+            List<String> order = new ArrayList<>();
+            for (int i = 0; i < 6; i++) {
+                String id = "id:sh" + i;
+                source.content.put(id + "@" + REV1, file(1000, 80 + i));
+                c.read(box, id, REV1, 1000, 0, 1000, new CancelToken());
+                order.add(id);
+            }
+            assertThat(c.status().store().entries()).isEqualTo(6);
+
+            // Other programs fill the disk: only 3.5 chunks above the reserve are left for the cache.
+            disk.freeWithoutCache = disk.reserve() + 3L * entry + entry / 2;
+            for (int i = 6; i < 12; i++) {
+                String id = "id:sh" + i;
+                byte[] f = file(1000, 80 + i);
+                source.content.put(id + "@" + REV1, f);
+                ChunkCache.Served s = c.read(box, id, REV1, 1000, 0, 1000, new CancelToken());
+                assertThat(s.data()).isEqualTo(f);
+                assertThat(s.notAdmittedReason()).isNull(); // still cached: older chunks made room
+                assertThat(disk.reserveKept()).as("disk reserve kept after read %d", i).isTrue();
+            }
+            assertThat(c.status().store().entries()).isEqualTo(3); // below the 8-chunk limit, set by the disk
+            assertThat(c.status().store().budget()).isEqualTo(8L * entry); // the user's limit is not rewritten
+            assertThat(c.read(box, order.get(0), REV1, 1000, 0, 1000, new CancelToken()).outcome())
+                    .isEqualTo(ChunkCache.Outcome.MISS); // the oldest went first
+            assertThat(c.status().store().encryptedBytes()).isEqualTo(hdcBytes(root));
+
+            // The disk fills up completely: nothing more is stored, reads go on, caching shows as paused.
+            disk.freeWithoutCache = disk.reserve() + entry / 2;
+            byte[] f = file(1000, 99);
+            source.content.put("id:sh-full@" + REV1, f);
+            ChunkCache.Served full = c.read(box, "id:sh-full", REV1, 1000, 0, 1000, new CancelToken());
+            assertThat(full.data()).isEqualTo(f);
+            assertThat(full.notAdmittedReason()).isEqualTo("low_disk");
+            assertThat(hdcBytes(root)).isZero();
+            assertThat(disk.reserveKept()).isTrue();
+            assertThat(c.status().disabledReason()).isEqualTo("low_disk");
+
+            // Space comes back (room for a full 4 MiB chunk again): caching resumes without any action.
+            disk.freeWithoutCache = disk.reserve() + 2L * C;
+            assertThat(c.status().disabledReason()).isNull();
+            assertThat(c.read(box, "id:sh-full", REV1, 1000, 0, 1000, new CancelToken()).notAdmittedReason()).isNull();
+            assertThat(c.status().store().entries()).isEqualTo(1);
+        } finally {
+            c.shutdown();
+        }
+    }
+
+    @Test
+    void anUnreachableCacheFolderBypassesTheCacheAndReadsStillWork() throws Exception {
+        FakeDisk disk = new FakeDisk();
+        disk.gone = true;
+        ChunkCache c = cacheOn("cache-gone", disk);
+        try {
+            assertThat(c.bypassReason(Provider.DROPBOX, REV1)).isEqualTo("cache_folder_unavailable");
+            assertThat(c.status().disabledReason()).isEqualTo("cache_folder_unavailable");
+            assertThat(c.status().store().volume()).isNull();
+        } finally {
+            c.shutdown();
+        }
+    }
+
+    @Test
+    void offWritesNothingAndLargeAndScatteredReadsStillReturnExactBytes() throws Exception {
+        cache.store().setBudgetForTest(0); // "Off" (budget 0)
+        byte[] f = file(3 * C + 1234, 31);
+        source.content.put("id:off@" + REV1, f);
+        assertThat(cache.bypassReason(Provider.DROPBOX, REV1)).isEqualTo("cache_disabled");
+        // Off reads never reach ChunkCache.read (ReadService serves them uncached); the cache API
+        // itself must also refuse to store anything if a read gets here.
+        for (long offset = 0; offset < f.length; offset += C) {
+            long end = Math.min(f.length, offset + C);
+            ChunkCache.Served s = read(box, "id:off", REV1, f.length, offset, end);
+            assertThat(s.data()).isEqualTo(Arrays.copyOfRange(f, (int) offset, (int) end));
+            assertThat(s.notAdmittedReason()).isEqualTo("cache_disabled");
+        }
+        ChunkCache.Served scattered = read(box, "id:off", REV1, f.length, 2L * C - 7, 2L * C + 9);
+        assertThat(scattered.data()).isEqualTo(Arrays.copyOfRange(f, 2 * C - 7, 2 * C + 9));
+        assertThat(cacheFiles()).isEmpty();
+        assertThat(cache.status().disabledReason()).isEqualTo("cache_disabled");
+    }
+
+    @Test
+    void manyConcurrentReadsNeverPushTheCacheOverItsLimit() throws Exception {
+        int entry = 1000 + CacheCrypto.OVERHEAD;
+        long budget = 3L * entry;
+        cache.store().setBudgetForTest(budget);
+        List<String> ids = new ArrayList<>();
+        for (int i = 0; i < 24; i++) {
+            ids.add("id:cc" + i);
+            source.content.put("id:cc" + i + "@" + REV1, file(1000, i));
+        }
+        java.util.concurrent.atomic.AtomicLong worst = new java.util.concurrent.atomic.AtomicLong();
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(8);
+        try {
+            List<java.util.concurrent.Future<?>> done = new ArrayList<>();
+            for (int round = 0; round < 3; round++) {
+                for (String id : ids) {
+                    done.add(pool.submit(() -> {
+                        ChunkCache.Served s = read(box, id, REV1, 1000, 0, 1000);
+                        assertThat(s.data()).isEqualTo(file(1000, Integer.parseInt(id.substring(5))));
+                        ChunkStore.Snapshot snap = cache.status().store();
+                        worst.accumulateAndGet(snap.encryptedBytes() + snap.tempBytes(), Math::max);
+                        return null;
+                    }));
+                }
+            }
+            for (java.util.concurrent.Future<?> f : done) {
+                f.get(30, TimeUnit.SECONDS);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        assertThat(worst.get()).isLessThanOrEqualTo(budget);
+        assertThat(hdcBytes(temp.resolve("cache"))).isLessThanOrEqualTo(budget);
+        assertThat(cache.status().store().encryptedBytes()).isEqualTo(hdcBytes(temp.resolve("cache")));
+    }
+
+    @Test
+    void afterACrashTheRestartedCacheCountsExactlyWhatIsOnDiskAndAppliesTheLimitOldestFirst() throws Exception {
+        int entry = 1000 + CacheCrypto.OVERHEAD;
+        for (int i = 0; i < 4; i++) {
+            source.content.put("id:r" + i + "@" + REV1, file(1000, 40 + i));
+            read(box, "id:r" + i, REV1, 1000, 0, 1000);
+        }
+        // Make the recency order explicit (file times are what a restart sees).
+        List<Path> files = new ArrayList<>(cacheFiles());
+        long base = System.currentTimeMillis() - 60_000;
+        for (int i = 0; i < files.size(); i++) {
+            Files.setLastModifiedTime(files.get(i), java.nio.file.attribute.FileTime.fromMillis(base + i * 1000L));
+        }
+        Path oldest = files.get(0);
+        Path newest = files.get(files.size() - 1);
+        // "Crash": an in-progress temp file is left behind; no shutdown, no index.
+        Path tmp = newest.resolveSibling(newest.getFileName() + ".fedcba9876543210.tmp");
+        Files.write(tmp, new byte[entry]);
+
+        ChunkCache restarted = new ChunkCache(temp.resolve("cache"), source, m -> { }, new FakeDisk());
+        try {
+            ChunkStore.Snapshot snap = restarted.status().store();
+            assertThat(Files.exists(tmp)).isFalse();
+            assertThat(snap.entries()).isEqualTo(4);
+            assertThat(snap.encryptedBytes()).isEqualTo(4L * entry).isEqualTo(hdcBytes(temp.resolve("cache")));
+            assertThat(snap.tempBytes()).isZero();
+
+            restarted.store().setBudgetForTest(3L * entry); // a lower limit after restart: the oldest goes
+            assertThat(Files.exists(oldest)).isFalse();
+            assertThat(Files.exists(newest)).isTrue();
+            assertThat(restarted.status().store().encryptedBytes()).isEqualTo(3L * entry)
+                    .isEqualTo(hdcBytes(temp.resolve("cache")));
+        } finally {
+            restarted.shutdown();
+        }
+    }
+
+    @Test
+    void clearingWhileAChunkIsBeingReadLetsThatReadFinishThenDeletesIt() throws Exception {
+        byte[] f = file(1000, 51);
+        source.content.put("id:cl@" + REV1, f);
+        read(box, "id:cl", REV1, 1000, 0, 1000);
+        ChunkStore store = cache.store();
+        Path chunk = cacheFiles().get(0);
+        ChunkStore.Entry inUse = store.pin(CacheCrypto.userTag(user), chunk.getFileName().toString());
+        assertThat(inUse).isNotNull();
+
+        ChunkStore.PurgeResult purge = cache.clear(null);
+        assertThat(purge.removed()).isEqualTo(1);
+        assertThat(store.snapshot().entries()).isZero();
+        byte[] stillReadable = ChunkStore.read(inUse); // the reader holding it is not cut off
+        assertThat(new CacheCrypto(key).decrypt(new CacheCrypto(key).chunkTag(user, box.accountId(), "DROPBOX", "id:cl", REV1,
+                1000, C, 0), stillReadable, 1000)).isEqualTo(f);
+        assertThat(store.pin(CacheCrypto.userTag(user), chunk.getFileName().toString())).isNull(); // new readers miss
+
+        store.unpin(inUse);
+        assertThat(Files.exists(chunk)).isFalse();
+        assertThat(store.snapshot().encryptedBytes()).isZero();
+        assertThat(read(box, "id:cl", REV1, 1000, 0, 1000).outcome()).isEqualTo(ChunkCache.Outcome.MISS);
+    }
+
     // --- Encryption and corruption -------------------------------------------------------------
 
     @Test
@@ -429,6 +759,37 @@ class ChunkCacheTest {
         assertThat(files.get(0).getParent().getFileName().toString()).isEqualTo(CacheCrypto.userTag(user))
                 .doesNotContain(user.toString());
     }
+
+    /** Batch 15 secrets check: nothing in the cache folder (names or bytes) carries a secret or an identifier. */
+    @Test
+    void theCacheFolderHoldsNoTokensKeysIdentifiersOrPlaintext() throws Exception {
+        byte[] f = file(2 * C + 77, 61);
+        source.content.put("id:secret-file-ID@" + REV1, f);
+        read(box, "id:secret-file-ID", REV1, f.length, 0, C);
+        read(box, "id:secret-file-ID", REV1, f.length, C, f.length);
+        List<Path> files = cacheFiles();
+        assertThat(files).hasSize(3);
+        List<byte[]> forbidden = List.of(
+                box.accessToken.getBytes(StandardCharsets.UTF_8), // provider access token
+                box.handle.getBytes(StandardCharsets.UTF_8), // credential handle
+                box.accountId().toString().getBytes(StandardCharsets.UTF_8),
+                user.toString().getBytes(StandardCharsets.UTF_8),
+                "secret-file-ID".getBytes(StandardCharsets.UTF_8),
+                REV1.getBytes(StandardCharsets.UTF_8),
+                key, // the raw cache key
+                java.util.Base64.getEncoder().encode(key),
+                java.util.HexFormat.of().formatHex(key).getBytes(StandardCharsets.US_ASCII),
+                MARKER); // plaintext file content
+        for (Path p : files) {
+            byte[] bytes = Files.readAllBytes(p);
+            String relative = temp.resolve("cache").relativize(p).toString();
+            for (byte[] needle : forbidden) {
+                assertThat(indexOf(bytes, needle)).as("content of a cache file").isEqualTo(-1);
+                assertThat(relative).doesNotContain(new String(needle, StandardCharsets.ISO_8859_1));
+            }
+        }
+    }
+
 
     @Test
     void noKeyMeansNoDiskCacheAtAll() throws Exception {

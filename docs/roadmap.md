@@ -20,7 +20,7 @@ access **before** the installer, so the order below changed.
 
 | Batch | Scope | Depends on |
 | --- | --- | --- |
-| **15. Cache controls** | Cache folder (default `%LOCALAPPDATA%`, migration from Roaming), low-disk reserve, owner's size values (5 GiB / 256 MiB / 1 TiB + Off), "Remove all accounts from this PC" ([ADR 0011](adr/0011-local-cache-model-c.md)) | 14 |
+| **15. Cache controls** | **In review** (branch `batch-15-cache`): cache folder (default `%LOCALAPPDATA%`, migration from Roaming, change = clear not move), low-disk reserve, owner's size values (5 GiB / 256 MiB / 1 TiB + Off, clamped with a message), "Remove all accounts from this PC", cleanup of old files ([ADR 0011](adr/0011-local-cache-model-c.md)). Manual checklist: [cache-checklist.md](cache-checklist.md) | 14 |
 | **16. Reliability testing** | Real-WinFsp checks of the direct (model C) mount, network loss, agent restart, token expiry/refresh under load, long runs | 14 |
 | **17. Windows installer** | Packaging, bundled Java runtime, bundled WinFsp MSI (licence to check), Electron fuses (SEC-L4), lifecycle (upgrade keeps data, uninstall asks about local data incl. cache, key and tokens), tray, auto-start off by default, logs, unsigned release notes, silent install/uninstall test on CI | 15, 16 |
 | **18. Update check** | `version.json` from GitHub Releases, warn-only below the minimum version ([ADR 0012](adr/0012-update-check.md)); Settings → About | 17 |

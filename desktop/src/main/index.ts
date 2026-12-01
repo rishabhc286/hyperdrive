@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 import {
   app,
   BrowserWindow,
+  dialog,
   ipcMain,
   safeStorage,
   session,
@@ -11,7 +12,7 @@ import {
   type IpcMainInvokeEvent
 } from 'electron';
 import { AgentIpcChannel } from '../shared/agent';
-import { StorageIpcChannel } from '../shared/storage';
+import { StorageIpcChannel, type RemoveAllResult, type StorageResult } from '../shared/storage';
 import { AgentManager } from './agent/agent-manager';
 import { resolveLaunchConfig } from './agent/launch-config';
 import { agentHttpGet, agentHttpPost, checkJava, isFile, randomSecret, spawnAgent } from './agent/node-runtime';
@@ -19,13 +20,16 @@ import { ReadCoordinator } from './storage/read-coordinator';
 import { CacheCoordinator } from './storage/cache-coordinator';
 import { CacheKeyStore } from './storage/cache-key-store';
 import { CacheSettings } from './storage/cache-settings';
+import { cacheRootFor, checkCacheFolder, defaultCacheRoot, sweepCacheRoot, windowsDriveInfo } from './storage/cache-folder';
+import { cleanupLegacyFiles, describeLegacyCleanup } from './storage/legacy-cleanup';
+import { removeAllLocalData } from './local-data-reset';
 import { CacheIpcChannel } from '../shared/cache';
 import { AccountManager } from './accounts/account-manager';
 import { AccountStore } from './accounts/account-store';
 import { OAuthClient } from './accounts/oauth-client';
 import { resolveOAuthConfig, type OAuthConfig } from './accounts/oauth-config';
 import { startOAuthListener } from './accounts/oauth-loopback';
-import { loadOrCreateProfileId } from './accounts/profile';
+import { loadOrCreateProfileId, replaceProfileId } from './accounts/profile';
 import {
   expectNoArgs,
   parseAccountPayload,
@@ -33,6 +37,7 @@ import {
   parseFileMetadataPayload,
   parseListFilesPayload,
   parseCacheBudgetPayload,
+  parseCacheFolderPayload,
   parseStreamingSettingsPayload,
   parseTransactionPayload,
   parseVerifyReadPayload,
@@ -76,6 +81,27 @@ for (const provider of ['GOOGLE_DRIVE', 'DROPBOX'] as const) {
 
 /** The local profile id (cache and drive owner); known shortly after start. */
 let profileId: string | null = null;
+
+/** Batch 15: cache settings are shared by the cache coordinator and the agent launch (cache folder). */
+let cacheSettings: CacheSettings | null = null;
+let cacheDefaultRoot = '';
+/** Set once the app's parts exist (whenReady); the IPC handler calls it. */
+let removeAll: () => Promise<StorageResult<RemoveAllResult>> = () => Promise.resolve({ ok: false, error: 'unknown' });
+
+function currentCacheRoot(): string {
+  return cacheRootFor(cacheSettings?.cacheFolderSync() ?? null, cacheDefaultRoot);
+}
+
+/** Old sign-in file, old cache keys, the old Roaming cache: removed only in their known formats. */
+async function runLegacyCleanup(): Promise<void> {
+  const report = await cleanupLegacyFiles({
+    userData: app.getPath('userData'),
+    currentKeyFile: profileId ? CacheKeyStore.fileNameFor(profileId) : null,
+    currentCacheRoot: currentCacheRoot()
+  });
+  const line = describeLegacyCleanup(report);
+  if (line) console.warn(`[hyperdrive] cleanup of files from earlier versions: ${line}`);
+}
 
 let mainWindow: BrowserWindow | null = null;
 
@@ -214,6 +240,13 @@ function registerIpc(
     expectNoArgs(CacheIpcChannel.clear, args);
     return cache.clear();
   });
+  handleTrusted(CacheIpcChannel.changeFolder, (args) => {
+    return cache.changeFolder(parseCacheFolderPayload(CacheIpcChannel.changeFolder, args).useDefault);
+  });
+  handleTrusted(StorageIpcChannel.removeAllAccounts, (args) => {
+    expectNoArgs(StorageIpcChannel.removeAllAccounts, args);
+    return removeAll();
+  });
   handleTrusted(StorageIpcChannel.verifyFileRead, (args) => {
     return reads.verifyRead(parseVerifyReadPayload(StorageIpcChannel.verifyFileRead, args));
   });
@@ -263,17 +296,48 @@ function registerIpc(
 
 }
 
-function createCacheCoordinator(agent: AgentManager): CacheCoordinator {
-  const userData = app.getPath('userData');
-  const keys = new CacheKeyStore(safeStorage, join(userData, 'cache-keys'));
+function createCacheCoordinator(
+  agent: AgentManager,
+  keys: CacheKeyStore,
+  settings: CacheSettings,
+  drive: () => VirtualDriveCoordinator | null
+): CacheCoordinator {
   if (!keys.available) {
     console.warn('[hyperdrive] OS-level encryption is unavailable; the local file cache is disabled (reads stay uncached).');
   }
   return new CacheCoordinator({
     agent,
     keys,
-    settings: new CacheSettings(join(userData, 'cache-settings.json')),
-    currentUserId: () => profileId
+    settings,
+    currentUserId: () => profileId,
+    folder: {
+      defaultRoot: cacheDefaultRoot,
+      pick: async () => {
+        const options = {
+          title: 'Choose a folder for the HyperDrive cache',
+          buttonLabel: 'Use this folder',
+          properties: ['openDirectory', 'createDirectory', 'dontAddToRecent'] as ('openDirectory' | 'createDirectory' | 'dontAddToRecent')[]
+        };
+        const picked = mainWindow ? await dialog.showOpenDialog(mainWindow, options) : await dialog.showOpenDialog(options);
+        return picked.canceled ? null : (picked.filePaths[0] ?? null);
+      },
+      check: async (folder) => {
+        const current = drive();
+        const letter = current ? (await current.status().catch(() => null))?.driveLetter ?? null : null;
+        return checkCacheFolder(folder, { vfsLetter: letter, driveInfo: windowsDriveInfo });
+      },
+      unmountDrive: async () => {
+        const current = drive();
+        if (!current) return false;
+        const wasMounted = current.mountedRoot() !== null;
+        await current.teardown();
+        return wasMounted;
+      },
+      restartAgent: async () => {
+        await agent.restart();
+      },
+      sweep: (root) => sweepCacheRoot(root)
+    }
   });
 }
 
@@ -389,6 +453,7 @@ function createVirtualDrive(
 
 function createAgentManager(): AgentManager {
   const manager = new AgentManager({
+    cacheDir: () => (cacheDefaultRoot ? currentCacheRoot() : null),
     launch: resolveLaunchConfig({
       env: process.env,
       platform: process.platform,
@@ -430,11 +495,17 @@ if (!app.requestSingleInstanceLock()) {
   let agent: AgentManager | null = null;
   let drive: VirtualDriveCoordinator | null = null;
   let agentStopped = false;
+  let removeAllImpl: (() => Promise<StorageResult<RemoveAllResult>>) | null = null;
+  removeAll = () => (removeAllImpl ? removeAllImpl() : Promise.resolve({ ok: false, error: 'unknown' } as const));
 
   void app.whenReady().then(() => {
     hardenWebContents();
+    const userData = app.getPath('userData');
+    cacheDefaultRoot = defaultCacheRoot(process.env['LOCALAPPDATA'], userData);
+    cacheSettings = new CacheSettings(join(userData, 'cache-settings.json'));
+    const cacheKeys = new CacheKeyStore(safeStorage, join(userData, 'cache-keys'));
     agent = createAgentManager();
-    const cache = createCacheCoordinator(agent);
+    const cache = createCacheCoordinator(agent, cacheKeys, cacheSettings, () => drive);
     // Accounts changed (connected, reconnected, needs reconnect, removed): update the mounted drive.
     const accounts = createAccountManager(() => {
       void drive?.accountsChanged();
@@ -451,16 +522,39 @@ if (!app.requestSingleInstanceLock()) {
     drive = virtualDrive;
     void virtualDrive.init();
     const storage = createStorageManager(accounts, reads, () => virtualDrive.teardown());
+    const profileFile = join(userData, 'profile.json');
+    // Batch 15: "Remove all accounts from this PC" (local only; replaces the old logout).
+    removeAllImpl = async () => {
+      const value = await removeAllLocalData({
+        unmountDrive: () => virtualDrive.teardown(),
+        removeAccounts: () => accounts.removeAll(),
+        dropAgentCredentials: () => reads.reset(),
+        endCache: () => cache.endSession(),
+        removeCacheKeys: () => cacheKeys.removeAll(),
+        newProfile: async () => {
+          profileId = await replaceProfileId(profileFile);
+          cache.noteUser(profileId);
+          return profileId;
+        },
+        cleanupLegacy: () => runLegacyCleanup()
+      });
+      virtualDrive.refresh();
+      return { ok: true, value };
+    };
     registerIpc(storage, agent, reads, cache, virtualDrive, streaming);
     mainWindow = createMainWindow();
-    // Local profile and stored accounts (no sign-in, no backend), then the agent.
+    // Local profile, cache settings and stored accounts (no sign-in, no backend), then the agent
+    // (it gets the cache folder at launch), then the cleanup of files from earlier versions.
+    const startingAgent = agent;
     void (async () => {
-      profileId = await loadOrCreateProfileId(join(app.getPath('userData'), 'profile.json')).catch(() => null);
+      await cacheSettings?.cacheFolder().catch(() => null);
+      void startingAgent.start();
+      profileId = await loadOrCreateProfileId(profileFile).catch(() => null);
       cache.noteUser(profileId);
       await accounts.init().catch(() => undefined);
       virtualDrive.refresh();
+      await runLegacyCleanup().catch(() => undefined);
     })();
-    void agent.start();
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) mainWindow = createMainWindow();

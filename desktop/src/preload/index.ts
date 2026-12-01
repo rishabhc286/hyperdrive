@@ -40,7 +40,8 @@ const storage: StorageApi = {
       fileId: String(input.fileId),
       offset: Number(input.offset),
       length: Number(input.length)
-    })
+    }),
+  removeAllAccounts: () => ipcRenderer.invoke(StorageIpcChannel.removeAllAccounts)
 };
 
 // Status and restart only; the renderer never learns the agent's port or secret.
@@ -60,7 +61,8 @@ const agent: AgentApi = {
 const cache: CacheApi = {
   getStatus: () => ipcRenderer.invoke(CacheIpcChannel.getStatus),
   setBudget: (input) => ipcRenderer.invoke(CacheIpcChannel.setBudget, { budgetBytes: Number(input.budgetBytes) }),
-  clear: () => ipcRenderer.invoke(CacheIpcChannel.clear)
+  clear: () => ipcRenderer.invoke(CacheIpcChannel.clear),
+  changeFolder: (input) => ipcRenderer.invoke(CacheIpcChannel.changeFolder, { useDefault: input.useDefault === true })
 };
 
 // Streaming settings and byte counters only (Batch 10.5); never file bytes.

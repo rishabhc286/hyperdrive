@@ -363,6 +363,28 @@ describe('AccountManager: disconnect and revoke', () => {
   });
 });
 
+describe('AccountManager: remove all accounts (Batch 15)', () => {
+  it('forgets every account and its stored token locally, cancels a pending connect, and contacts no provider', async () => {
+    const t = setup();
+    await connect(t, 'DROPBOX');
+    await connect(t, 'GOOGLE_DRIVE');
+    const listed = t.manager.listAccounts();
+    const ids = listed.ok ? listed.value.map((a) => a.id) : [];
+    expect(t.mem.files.size).toBe(2);
+    const pending = await t.manager.beginConnection('DROPBOX');
+    if (!pending.ok) throw new Error('expected ok');
+
+    const result = await t.manager.removeAll();
+    expect(result).toEqual({ removedIds: ids, failedFiles: 0 });
+    expect(t.mem.files.size).toBe(0);
+    expect(t.manager.listAccounts()).toEqual({ ok: true, value: [] });
+    expect(t.manager.mountAccounts()).toEqual([]);
+    expect(t.manager.getConnectionStatus(pending.value.transactionId)).toMatchObject({ value: { status: 'CANCELLED' } });
+    for (const id of ids) await expect(t.manager.credential(id)).rejects.toMatchObject({ code: 'not-found' });
+    expect(t.client.revokeDropbox).not.toHaveBeenCalled();
+  });
+});
+
 describe('Batch 14 logging rule', () => {
   it('the sign-in module never writes to the console (no token, code, verifier or state can be printed)', () => {
     const dir = join(__dirname);
