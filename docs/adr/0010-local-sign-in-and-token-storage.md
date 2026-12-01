@@ -1,7 +1,7 @@
 # ADR 0010: Connecting Google Drive and Dropbox from the app (model C)
 
 - **Status:** accepted (Batch 13, approved 2026-12-01); **implemented in Batch 14** (branch
-  `batch-14-signin`), unit-tested with fakes. **Live sign-in is not verified yet**: see the manual
+  PR #14, merged 2026-12-01), unit-tested with fakes. **Live sign-in is not verified yet**: see the manual
   checklist in [sign-in.md](../sign-in.md).
 - **Depends on:** [ADR 0009](0009-release-model-c-local-only.md)
 - **Will supersede for the released app:** [ADR 0002](0002-provider-access-token-delegation.md)

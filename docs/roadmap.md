@@ -14,7 +14,7 @@ access **before** the installer, so the order below changed.
 | 2. Security hardening | Done: **Batch 11** ([threat-model.md](threat-model.md), [../SECURITY.md](../SECURITY.md)) |
 | 3. CI/CD | Done: **Batch 12**, merged 2026-11-29 (PR #1, `34c47b3`…`21d5142`). See [ci.md](ci.md) |
 | Batch 13: release model C, design and docs (no product code) | Done, approved and merged 2026-12-01 (PRs #11, #13): ADRs 0009–0012, [batch-13-findings.md](batch-13-findings.md), [website-and-approvals.md](website-and-approvals.md), [write-support.md](write-support.md) |
-| **Batch 14: app sign-in integration (model C)** | **In review** (branch `batch-14-signin`): Google Drive and Dropbox connected from the app (PKCE S256, per-attempt state, loopback), DPAPI refresh tokens, refresh/reconnect, Disconnect, Dropbox revoke; the agent lists folders straight from the providers (folded in from the old "provider access" batch, owner choice 1a); HyperDrive sign-in and backend use removed from the app. Live sign-in: manual checklist in [sign-in.md](sign-in.md) |
+| **Batch 14: app sign-in integration (model C)** | Done in code, merged 2026-12-01 (PR #14), **live sign-in not verified yet** (owner: test later, at least connecting Dropbox and Google before the installer batch): Google Drive and Dropbox connected from the app (PKCE S256, per-attempt state, loopback), DPAPI refresh tokens, refresh/reconnect, Disconnect, Dropbox revoke; the agent lists folders straight from the providers (folded in from the old "provider access" batch, owner choice 1a); HyperDrive sign-in and backend use removed from the app. Live sign-in: manual checklist in [sign-in.md](sign-in.md) |
 
 ## Next batches (all **PROPOSED** until approved; numbering from the owner's Batch 14 prompt, 2026-12-01)
 
