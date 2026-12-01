@@ -1,6 +1,6 @@
 import { isValidStreamingSettings, type StreamingSettingsView } from '../shared/streaming';
 import { isAllowedDriveLetter } from '../shared/vfs';
-import { isValidCacheBudget } from '../shared/cache';
+import { MAX_CACHE_BUDGET } from '../shared/cache';
 /** Validation of renderer-supplied IPC payloads. Anything unexpected is rejected. */
 import {
   isStorageProvider,
@@ -106,12 +106,25 @@ export function parseVerifyReadPayload(
   return { accountId: uuidField(channel, payload, 'accountId'), fileId, offset, length };
 }
 
-/** Exactly `[{ budgetBytes }]`: 0, or 256 MiB – 1 TiB in whole bytes. */
+/**
+ * Exactly `[{ budgetBytes }]`: whole bytes from 0 up to 1,024 TiB. Batch 15: values outside
+ * 256 MiB – 1 TiB are no longer refused here; the main process clamps them and says so.
+ */
 export function parseCacheBudgetPayload(channel: string, args: unknown[]): { budgetBytes: number } {
   const payload = singleObject(channel, args, ['budgetBytes']);
   const budgetBytes = payload['budgetBytes'];
-  if (!isValidCacheBudget(budgetBytes)) throw new InvalidIpcPayloadError(channel);
+  if (typeof budgetBytes !== 'number' || !Number.isSafeInteger(budgetBytes) || budgetBytes < 0 || budgetBytes > MAX_CACHE_BUDGET * 1024) {
+    throw new InvalidIpcPayloadError(channel);
+  }
   return { budgetBytes };
+}
+
+/** Exactly `[{ useDefault: boolean }]` (Batch 15). The renderer never sends a path: main opens the picker. */
+export function parseCacheFolderPayload(channel: string, args: unknown[]): { useDefault: boolean } {
+  const payload = singleObject(channel, args, ['useDefault']);
+  const useDefault = payload['useDefault'];
+  if (typeof useDefault !== 'boolean') throw new InvalidIpcPayloadError(channel);
+  return { useDefault };
 }
 
 /** Exactly `[{ enabled, bufferBytesPerHandle, bufferBytesTotal, readAheadBytes, tailPrefetch }]` within the ADR 0006 bounds. */

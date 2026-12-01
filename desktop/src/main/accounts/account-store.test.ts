@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { AccountStore, osEncryptionUsable, type SafeStorageLike, type StoredAccount } from './account-store';
-import { loadOrCreateProfileId } from './profile';
+import { loadOrCreateProfileId, replaceProfileId } from './profile';
 
 const safeStorage: SafeStorageLike = {
   isEncryptionAvailable: () => true,
@@ -88,5 +88,14 @@ describe('local profile id', () => {
     expect(await loadOrCreateProfileId(file)).toBe(first);
     writeFileSync(file, '{"v":1,"id":"not-a-uuid"}');
     expect(await loadOrCreateProfileId(file)).not.toBe('not-a-uuid');
+  });
+
+  it('is replaced by a new random id ("Remove all accounts")', async () => {
+    const file = join(tempDir(), 'profile.json');
+    const first = await loadOrCreateProfileId(file);
+    const second = await replaceProfileId(file);
+    expect(second).toMatch(/^[0-9a-f-]{36}$/);
+    expect(second).not.toBe(first);
+    expect(await loadOrCreateProfileId(file)).toBe(second);
   });
 });

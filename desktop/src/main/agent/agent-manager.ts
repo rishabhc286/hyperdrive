@@ -88,6 +88,8 @@ export interface AgentManagerDeps {
     signal?: AbortSignal
   ) => Promise<AgentPostResponse>;
   readonly randomSecret: () => string;
+  /** Batch 15: the cache folder for the next launch (absolute); default `<dataDir>\cache` when absent. */
+  readonly cacheDir?: () => string | null;
   readonly now?: () => number;
   readonly startupTimeoutMs?: number;
   readonly requestTimeoutMs?: number;
@@ -291,6 +293,7 @@ export class AgentManager {
     if (java.major < REQUIRED_JAVA_MAJOR) return this.fail(generation, 'java-incompatible');
 
     const secret = this.deps.randomSecret();
+    const cacheDir = this.deps.cacheDir?.() ?? null;
     let child: AgentChild;
     try {
       child = this.deps.spawn(config.java.command, ['-jar', config.jarPath]);
@@ -342,7 +345,8 @@ export class AgentManager {
         secret,
         dataDir: config.dataDir,
         logLevel: config.logLevel,
-        requestTimeoutMs: this.requestTimeoutMs
+        requestTimeoutMs: this.requestTimeoutMs,
+        ...(cacheDir ? { cacheDir } : {})
       };
       try {
         child.stdin.write(JSON.stringify(bootstrap) + '\n');

@@ -14,19 +14,27 @@ import tools.jackson.databind.json.JsonMapper;
  * secret, so it is never logged, echoed or written anywhere; {@link #toString()} is redacted.
  *
  * <pre>{"protocolVersion":1,"secret":"&lt;base64url, 256+ bits&gt;","dataDir":"C:\\...\\agent",
- *  "logLevel":"INFO","requestTimeoutMs":5000}</pre>
+ *  "logLevel":"INFO","requestTimeoutMs":5000,"cacheDir":"C:\\...\\HyperDrive\\cache"}</pre>
  *
  * Parsing fails closed: unknown fields, missing fields, a wrong protocol version, a short secret
- * or a relative data directory are all rejected.
+ * or a relative data or cache directory are all rejected. {@code cacheDir} (Batch 15) is optional;
+ * without it the cache lives in {@code <dataDir>\cache} as before.
  */
-public record Bootstrap(int protocolVersion, String secret, Path dataDir, LogLevel logLevel, Duration requestTimeout) {
+public record Bootstrap(int protocolVersion, String secret, Path dataDir, LogLevel logLevel, Duration requestTimeout,
+        Path cacheDir) {
+
+    /** Without a cache directory (tests, older callers): {@code <dataDir>/cache}. */
+    public Bootstrap(int protocolVersion, String secret, Path dataDir, LogLevel logLevel, Duration requestTimeout) {
+        this(protocolVersion, secret, dataDir, logLevel, requestTimeout, dataDir.resolve("cache"));
+    }
 
     public static final int PROTOCOL_VERSION = 1;
     /** Bootstrap line limit. A valid message is a few hundred bytes. */
     public static final int MAX_BYTES = 8 * 1024;
     /** 256 bits as base64url without padding is 43 characters. */
     private static final Pattern SECRET = Pattern.compile("^[A-Za-z0-9_-]{43,128}$");
-    private static final Set<String> FIELDS = Set.of("protocolVersion", "secret", "dataDir", "logLevel", "requestTimeoutMs");
+    private static final Set<String> FIELDS = Set.of("protocolVersion", "secret", "dataDir", "logLevel", "requestTimeoutMs",
+            "cacheDir");
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
     public enum LogLevel { ERROR, WARN, INFO, DEBUG }
@@ -74,20 +82,8 @@ public record Bootstrap(int protocolVersion, String secret, Path dataDir, LogLev
         if (secret == null || !secret.isString() || !SECRET.matcher(secret.asString()).matches()) {
             throw invalid("Bootstrap secret is missing or too short");
         }
-        JsonNode dir = root.get("dataDir");
-        if (dir == null || !dir.isString() || dir.asString().isEmpty() || dir.asString().length() > 1024
-                || dir.asString().indexOf('\0') >= 0) {
-            throw invalid("Bootstrap dataDir is missing or invalid");
-        }
-        Path dataDir;
-        try {
-            dataDir = Path.of(dir.asString());
-        } catch (InvalidPathException e) {
-            throw invalid("Bootstrap dataDir is not a valid path");
-        }
-        if (!dataDir.isAbsolute()) {
-            throw invalid("Bootstrap dataDir must be absolute");
-        }
+        Path dataDir = absolutePath(root.get("dataDir"), "dataDir");
+        Path cacheDir = root.has("cacheDir") ? absolutePath(root.get("cacheDir"), "cacheDir") : dataDir.resolve("cache");
         LogLevel level = LogLevel.INFO;
         JsonNode levelNode = root.get("logLevel");
         if (levelNode != null) {
@@ -105,7 +101,24 @@ public record Bootstrap(int protocolVersion, String secret, Path dataDir, LogLev
             }
             timeout = Duration.ofMillis(timeoutNode.asLong());
         }
-        return new Bootstrap(PROTOCOL_VERSION, secret.asString(), dataDir.normalize(), level, timeout);
+        return new Bootstrap(PROTOCOL_VERSION, secret.asString(), dataDir.normalize(), level, timeout, cacheDir.normalize());
+    }
+
+    private static Path absolutePath(JsonNode node, String field) throws BootstrapException {
+        if (node == null || !node.isString() || node.asString().isEmpty() || node.asString().length() > 1024
+                || node.asString().indexOf('\0') >= 0) {
+            throw invalid("Bootstrap " + field + " is missing or invalid");
+        }
+        Path path;
+        try {
+            path = Path.of(node.asString());
+        } catch (InvalidPathException e) {
+            throw invalid("Bootstrap " + field + " is not a valid path");
+        }
+        if (!path.isAbsolute()) {
+            throw invalid("Bootstrap " + field + " must be absolute");
+        }
+        return path;
     }
 
     private static BootstrapException invalid(String message) {

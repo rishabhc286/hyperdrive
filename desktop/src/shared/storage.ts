@@ -190,6 +190,24 @@ export interface StorageApi {
   revokeAndDisconnect(input: { accountId: string }): Promise<StorageResult<RevokeResult>>;
   /** Development diagnostic: one bounded real read of a listed file through the local agent. */
   verifyFileRead(input: VerifyReadRequest): Promise<ReadDiagnostic>;
+  /**
+   * Batch 15: "Remove all accounts from this PC" (replaces the old logout). Local only: tokens, the
+   * mount, every cached chunk and the cache key are removed; providers are not contacted. The
+   * renderer must confirm with the user first.
+   */
+  removeAllAccounts(): Promise<StorageResult<RemoveAllResult>>;
+}
+
+export interface RemoveAllResult {
+  readonly accountsRemoved: number;
+  /** Account files that couldn't be deleted (0 normally). */
+  readonly accountFilesFailed: number;
+  readonly cacheFilesRemoved: number;
+  readonly cacheFilesFailed: number;
+  /** Whether the local agent confirmed the cache purge (if not, the files are unreadable: key deleted). */
+  readonly agentReached: boolean;
+  readonly keysRemoved: boolean;
+  readonly profileReset: boolean;
 }
 
 export const StorageIpcChannel = {
@@ -202,7 +220,8 @@ export const StorageIpcChannel = {
   getFileMetadata: 'hyperdrive:storage:get-file-metadata',
   disconnectAccount: 'hyperdrive:storage:disconnect-account',
   revokeAndDisconnect: 'hyperdrive:storage:revoke-and-disconnect',
-  verifyFileRead: 'hyperdrive:storage:verify-file-read'
+  verifyFileRead: 'hyperdrive:storage:verify-file-read',
+  removeAllAccounts: 'hyperdrive:storage:remove-all-accounts'
 } as const;
 
 /** Stable provider file ids: Drive's id alphabet, or Dropbox "id:" + that alphabet. */

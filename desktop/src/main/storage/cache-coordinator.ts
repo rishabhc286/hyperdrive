@@ -1,13 +1,17 @@
 import {
   BYPASS_REASONS,
-  isValidCacheBudget,
+  clampCacheBudget,
+  type CacheBudgetResult,
   type CacheBypassReason,
   type CacheCounters,
   type CacheDisabledReason,
+  type CacheDiskView,
+  type CacheFolderResult,
   type CacheResult,
   type CacheStatusView
 } from '../../shared/cache';
 import { AgentUnavailableError, type AgentPostPath, type AgentPostResponse } from '../agent/agent-manager';
+import { cacheRootFor, type CacheFolderProblem } from './cache-folder';
 
 /** The parts of AgentManager the cache coordinator uses. */
 export interface CacheAgentPort {
@@ -28,14 +32,33 @@ export interface CacheBudgetSettings {
   /** Persisted account purges still owed (survive an app restart). Optional for simple doubles. */
   pendingAccountPurges?(): Promise<string[]>;
   setPendingAccountPurges?(ids: readonly string[]): Promise<void>;
+  /** Batch 15: the folder the user picked (null = default). Optional for simple doubles. */
+  cacheFolder?(): Promise<string | null>;
+  setCacheFolder?(folder: string | null): Promise<void>;
+}
+
+/** Batch 15: what changing the cache folder needs from the rest of the app. */
+export interface CacheFolderDeps {
+  /** %LOCALAPPDATA%\HyperDrive\cache. */
+  readonly defaultRoot: string;
+  /** The folder picker (main process); null when the user cancelled. */
+  pick(): Promise<string | null>;
+  check(folder: string): Promise<CacheFolderProblem | null>;
+  /** Unmounts the drive if it is mounted; true when it was. */
+  unmountDrive(): Promise<boolean>;
+  /** Restarts the local agent, which then uses the new folder (it is passed at launch). */
+  restartAgent(): Promise<void>;
+  /** Deletes HyperDrive's cache files from a root the agent no longer uses. */
+  sweep(root: string): Promise<{ removed: number; failed: number }>;
 }
 
 export interface CacheCoordinatorDeps {
   readonly agent: CacheAgentPort;
   readonly keys: CacheKeys;
   readonly settings: CacheBudgetSettings;
-  /** The signed-in HyperDrive user's id, or null. */
+  /** The local profile id (model C), or null before it is known. */
   readonly currentUserId: () => string | null;
+  readonly folder?: CacheFolderDeps;
 }
 
 /**
@@ -128,6 +151,13 @@ export class CacheCoordinator {
     return true;
   }
 
+  /** The cache folder in use: the default, or the "HyperDrive cache" subfolder of the chosen one. */
+  async currentFolder(): Promise<{ path: string; isDefault: boolean } | null> {
+    if (!this.deps.folder) return null;
+    const chosen = (await this.deps.settings.cacheFolder?.().catch(() => null)) ?? null;
+    return { path: cacheRootFor(chosen, this.deps.folder.defaultRoot), isDefault: chosen === null };
+  }
+
   async status(): Promise<CacheResult<CacheStatusView>> {
     if (!this.deps.currentUserId()) return { ok: false, error: 'signed-out' };
     if (!this.deps.agent.instanceId()) return { ok: false, error: 'agent-unavailable' };
@@ -135,26 +165,76 @@ export class CacheCoordinator {
     try {
       const response = await this.deps.agent.get('/local/v1/cache/status');
       if (response.status !== 200) return { ok: false, error: 'unknown' };
-      const view = this.parseStatus(response.body);
+      const view = this.parseStatus(response.body, await this.currentFolder());
       return view ? { ok: true, value: view } : { ok: false, error: 'unknown' };
     } catch (error) {
       return { ok: false, error: error instanceof AgentUnavailableError ? 'agent-unavailable' : 'unknown' };
     }
   }
 
-  async setBudget(budgetBytes: number): Promise<CacheResult<CacheStatusView>> {
-    if (!isValidCacheBudget(budgetBytes)) return { ok: false, error: 'invalid-request' };
+  /**
+   * Batch 15: applies a limit at once. 0 is Off. Other values are clamped to 256 MiB – 1 TiB and to
+   * what the cache drive can hold (the cache's current size plus the drive's free space), and the
+   * result says whether and why the value was changed.
+   */
+  async setBudget(requestedBytes: number): Promise<CacheResult<CacheBudgetResult>> {
+    if (!Number.isSafeInteger(requestedBytes) || requestedBytes < 0) return { ok: false, error: 'invalid-request' };
     if (!this.deps.currentUserId()) return { ok: false, error: 'signed-out' };
-    await this.deps.settings.setBudgetBytes(budgetBytes);
-    if (this.deps.agent.instanceId()) {
-      try {
-        const response = await this.deps.agent.post('/local/v1/cache/budget', { budgetBytes }, 10_000);
-        if (response.status !== 200) return { ok: false, error: 'unknown' };
-      } catch {
-        return { ok: false, error: 'agent-unavailable' };
-      }
+    if (!this.deps.agent.instanceId()) return { ok: false, error: 'agent-unavailable' };
+    const before = await this.status();
+    if (!before.ok) return before;
+    const disk = before.value.disk;
+    const cap = disk ? before.value.encryptedBytesOnDisk + before.value.tempBytes + disk.freeBytes : null;
+    const decision = clampCacheBudget(requestedBytes, cap);
+    if (!decision) return { ok: false, error: 'not-enough-disk' };
+    await this.deps.settings.setBudgetBytes(decision.bytes);
+    try {
+      const response = await this.deps.agent.post('/local/v1/cache/budget', { budgetBytes: decision.bytes }, 10_000);
+      if (response.status !== 200) return { ok: false, error: 'unknown' };
+    } catch {
+      return { ok: false, error: 'agent-unavailable' };
     }
-    return this.status();
+    const after = await this.status();
+    if (!after.ok) return after;
+    return { ok: true, value: { status: after.value, requestedBytes, appliedBytes: decision.bytes, clamped: decision.clamped } };
+  }
+
+  /**
+   * Batch 15 (ADR 0011): moves the cache to another folder (or back to the default). The old cache is
+   * deleted, not moved: it is only a performance copy. Steps: pick + check the folder, unmount the
+   * drive, save the choice, restart the agent (it gets the folder at launch, so nothing can still be
+   * reading the old files), then delete HyperDrive's files from the old folder.
+   */
+  async changeFolder(useDefault: boolean): Promise<CacheResult<CacheFolderResult>> {
+    const folderDeps = this.deps.folder;
+    const settings = this.deps.settings;
+    if (!folderDeps || !settings.setCacheFolder) return { ok: false, error: 'unknown' };
+    const current = await this.currentFolder();
+    if (!current) return { ok: false, error: 'unknown' };
+    const unchanged = (driveUnmounted = false): CacheResult<CacheFolderResult> => ({
+      ok: true,
+      value: { changed: false, path: current.path, isDefault: current.isDefault, removed: 0, failed: 0, driveUnmounted }
+    });
+    let chosen: string | null = null;
+    if (!useDefault) {
+      chosen = await folderDeps.pick();
+      if (chosen === null) return unchanged();
+    }
+    const next = cacheRootFor(chosen, folderDeps.defaultRoot);
+    if (next.toLowerCase() === current.path.toLowerCase()) return unchanged();
+    if (chosen !== null) {
+      const problem = await folderDeps.check(chosen);
+      if (problem) return { ok: false, error: problem };
+    }
+    const driveUnmounted = await folderDeps.unmountDrive().catch(() => false);
+    await settings.setCacheFolder(chosen);
+    this.session = null;
+    await folderDeps.restartAgent().catch(() => undefined);
+    const swept = await folderDeps.sweep(current.path).catch(() => ({ removed: 0, failed: 1 }));
+    return {
+      ok: true,
+      value: { changed: true, path: next, isDefault: chosen === null, removed: swept.removed, failed: swept.failed, driveUnmounted }
+    };
   }
 
   /** Clear cache (after the renderer's confirmation): this user's chunks only. */
@@ -233,7 +313,7 @@ export class CacheCoordinator {
     return report;
   }
 
-  private parseStatus(body: unknown): CacheStatusView | null {
+  private parseStatus(body: unknown, folder: { path: string; isDefault: boolean } | null): CacheStatusView | null {
     if (typeof body !== 'object' || body === null) return null;
     const v = body as Record<string, unknown>;
     const n = (x: unknown): number | null => (typeof x === 'number' && Number.isSafeInteger(x) && x >= 0 ? x : null);
@@ -278,6 +358,18 @@ export class CacheCoordinator {
       disabledReason = this.deps.keys.available ? 'key-unavailable' : 'key-protection-unavailable';
     } else if (reason === 'cache_disabled') {
       disabledReason = 'disabled-by-budget';
+    } else if (reason === 'low_disk') {
+      disabledReason = 'low-disk';
+    } else if (reason === 'cache_folder_unavailable') {
+      disabledReason = 'folder-unavailable';
+    }
+    const diskIn = v['disk'] as Record<string, unknown> | null | undefined;
+    let disk: CacheDiskView | null = null;
+    if (diskIn && typeof diskIn === 'object') {
+      const freeBytes = n(diskIn['usableBytes']);
+      const totalBytes = n(diskIn['totalBytes']);
+      const reserveBytes = n(diskIn['reserveBytes']);
+      if (freeBytes !== null && totalBytes !== null && reserveBytes !== null) disk = { freeBytes, totalBytes, reserveBytes };
     }
     return {
       enabled: v['enabled'] === true,
@@ -290,7 +382,10 @@ export class CacheCoordinator {
       overBudgetBytes,
       counters: parsedCounters,
       bypasses,
-      lastCleanup
+      lastCleanup,
+      folder: folder ?? { path: '', isDefault: true },
+      disk,
+      lowDisk: v['lowDisk'] === true
     };
   }
 }

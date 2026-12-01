@@ -118,6 +118,29 @@ export class AccountStore {
     await this.fs.rm(path, { force: true });
     await this.fs.rm(`${path}.tmp`, { force: true });
   }
+
+  /**
+   * Batch 15, "Remove all accounts from this PC": every account file of ours in the folder, also ones
+   * that never loaded. Returns how many couldn't be deleted. Other files are left alone.
+   */
+  async removeAll(): Promise<number> {
+    let names: string[];
+    try {
+      names = await this.fs.readdir(this.dir);
+    } catch {
+      return 0;
+    }
+    let failed = 0;
+    for (const name of names) {
+      if (!FILE.test(name) && !/^[0-9a-f]{32}\.json\.tmp$/.test(name)) continue;
+      try {
+        await this.fs.rm(join(this.dir, name), { force: true });
+      } catch {
+        failed += 1;
+      }
+    }
+    return failed;
+  }
 }
 
 function str(value: unknown, max: number): string | null {

@@ -77,8 +77,12 @@ public final class ChunkCache {
     private final Consumer<String> log;
 
     public ChunkCache(Path cacheRoot, RangeReader reader, Consumer<String> log) {
+        this(cacheRoot, reader, log, DiskSpace.SYSTEM);
+    }
+
+    public ChunkCache(Path cacheRoot, RangeReader reader, Consumer<String> log, DiskSpace disk) {
         this.log = log;
-        this.store = new ChunkStore(cacheRoot, log);
+        this.store = new ChunkStore(cacheRoot, log, disk);
         this.reader = reader;
         this.pool = Executors.newFixedThreadPool(MAX_CHUNK_FETCHES, r -> {
             Thread t = new Thread(r, "agent-chunk-fetch");
@@ -168,6 +172,9 @@ public final class ChunkCache {
         }
         if (store.budget() == 0) {
             return "cache_disabled";
+        }
+        if (store.volume() == null) {
+            return "cache_folder_unavailable"; // e.g. the folder's drive is unplugged: no whole-chunk fetches
         }
         return null;
     }
@@ -530,9 +537,10 @@ public final class ChunkCache {
             if (cancel.isCancelled()) {
                 return "cache_invalidated";
             }
-            ChunkStore.Reservation reservation = store.reserve(session.userTag, name, CacheCrypto.OVERHEAD + chunkLength);
+            ChunkStore.Reserved reserved = store.tryReserve(session.userTag, name, CacheCrypto.OVERHEAD + chunkLength);
+            ChunkStore.Reservation reservation = reserved.reservation();
             if (reservation == null) {
-                return store.budget() == 0 ? "cache_disabled" : "cache_full";
+                return reserved.refusal(); // cache_disabled, cache_full, low_disk or cache_folder_unavailable
             }
             byte[] ciphertext = session.crypto.encrypt(tag, r.data(), chunkLength);
             try {
@@ -563,9 +571,11 @@ public final class ChunkCache {
         counters.put("bytesRequested", bytesRequested.get());
         counters.put("providerBytesFetched", providerBytes.get());
         counters.put("bytesServedFromCache", cacheBytes.get());
+        counters.put("lowDiskSkips", snap.lowDiskSkips());
         Map<String, Long> byReason = new TreeMap<>();
         bypasses.forEach((k, v) -> byReason.put(k, v.get()));
-        String disabled = session == null ? "cache_key_unavailable" : snap.budget() == 0 ? "cache_disabled" : null;
+        String disabled = session == null ? "cache_key_unavailable" : snap.budget() == 0 ? "cache_disabled"
+                : snap.volume() == null ? "cache_folder_unavailable" : snap.lowDisk() ? "low_disk" : null;
         return new Status(disabled == null, disabled, snap, counters, byReason);
     }
 }

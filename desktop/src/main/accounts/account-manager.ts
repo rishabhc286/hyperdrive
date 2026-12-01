@@ -382,6 +382,25 @@ export class AccountManager {
   }
 
   /**
+   * Batch 15, "Remove all accounts from this PC": every account is forgotten locally (stored refresh
+   * tokens deleted, access tokens dropped, connection attempts cancelled). Nothing is sent to the
+   * providers. Returns the ids that were removed and how many files couldn't be deleted.
+   */
+  async removeAll(): Promise<{ removedIds: string[]; failedFiles: number }> {
+    for (const attempt of this.attempts.values()) {
+      if (attempt.status === 'PENDING') this.finish(attempt, 'CANCELLED', null);
+    }
+    const removedIds = [...this.accounts.keys()];
+    for (const id of removedIds) this.bump(id);
+    this.accounts.clear();
+    this.tokens.clear();
+    this.refreshing.clear();
+    const failedFiles = await this.deps.store.removeAll().catch(() => 1);
+    this.deps.onAccountsChanged?.();
+    return { removedIds, failedFiles };
+  }
+
+  /**
    * Dropbox only, explicitly confirmed: ask Dropbox to revoke this connection (its refresh token and
    * access tokens), then disconnect locally whatever Dropbox answered. Google: unsupported here
    * (manual revoke in the Google account, owner decision 2026-12-01).

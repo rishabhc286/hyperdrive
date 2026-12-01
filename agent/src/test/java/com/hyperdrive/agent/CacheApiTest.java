@@ -173,6 +173,10 @@ class CacheApiTest {
         assertThat(status.get("enabled").asBoolean()).isFalse();
         assertThat(status.get("disabledReason").asString()).isEqualTo("cache_key_unavailable");
         assertThat(Files.exists(temp.resolve("agent").resolve("cache"))).isFalse();
+        // Batch 15: free space on the cache's drive is reported even before the folder exists.
+        assertThat(status.get("disk").get("usableBytes").asLong()).isPositive();
+        assertThat(status.get("disk").get("reserveBytes").asLong()).isBetween(2L * 1024 * 1024 * 1024, 10L * 1024 * 1024 * 1024);
+        assertThat(status.get("lowDisk").isBoolean()).isTrue();
     }
 
     @Test
