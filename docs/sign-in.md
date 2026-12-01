@@ -15,7 +15,11 @@ Dropbox accounts **directly**, and everything stays on this PC. Design and sourc
      registered.
    - The listener accepts exactly one request with the right path, host and `state`, then closes.
      Wrong requests are refused without ending the attempt. It times out after 5 minutes.
-3. The **main process** (never the screen) swaps the code for tokens: PKCE, **no client secret**.
+3. The **main process** (never the screen) swaps the code for tokens with PKCE.
+   - Dropbox: no client secret.
+   - Google: also the Desktop client's secret. Google requires it (found live 2026-12-01), and for
+     installed apps Google documents it as not confidential, so it is built into the app (owner
+     decision A). It is sent only to Google's token endpoint and never logged.
 4. The account is identified by its stable provider id: Google's OIDC `sub` from the ID token, whose
    issuer, audience, expiry and nonce are checked; Dropbox's `account_id`. Never the email.
 5. The **refresh token** is stored wrapped with Windows DPAPI (Electron `safeStorage`) in
@@ -44,15 +48,17 @@ console. A unit test checks the source for console calls, and checks that no sec
 printed in any connect, refresh, disconnect or revoke flow
 (`desktop/src/main/accounts/account-manager.test.ts`).
 
-## Build-time configuration (public client ids only)
+## Build-time configuration
 
 Set these when building or running the desktop (environment variables, or an untracked
-`desktop/.env.local`; see `desktop/.env.example`). They are **public** identifiers, not secrets. No
-client secret is used anywhere.
+`desktop/.env.local`; see `desktop/.env.example`). The ids are public. Google's Desktop client
+secret is built into the app too; Google treats it as not confidential, but keep it out of git and
+chat anyway. No Dropbox secret is used.
 
 | Variable | Value |
 | --- | --- |
 | `MAIN_VITE_HYPERDRIVE_GOOGLE_CLIENT_ID` | OAuth client id of a Google **"Desktop app"** client (`…apps.googleusercontent.com`) |
+| `MAIN_VITE_HYPERDRIVE_GOOGLE_CLIENT_SECRET` | That Desktop client's secret (Google requires it). Without it, Google sign-in stops with "refused this build's sign-in setup" |
 | `MAIN_VITE_HYPERDRIVE_DROPBOX_APP_KEY` | Dropbox app key |
 | `MAIN_VITE_HYPERDRIVE_DROPBOX_REDIRECT_PORTS` | Optional; default `53682,53683,53684` |
 | `MAIN_VITE_HYPERDRIVE_DROPBOX_REDIRECT_HOST` | Optional: `127.0.0.1` (default) or `localhost` |
@@ -64,7 +70,8 @@ A provider without a valid id shows "Not available in this build".
 **Google Cloud Console** (project "HyperDrive dev", OAuth consent screen stays in Testing):
 1. *APIs & Services → Credentials → Create credentials → OAuth client ID → Application type: **Desktop
    app***. Copy its **client ID**.
-   - The console also shows a client secret. HyperDrive doesn't use it. Don't paste it anywhere.
+   - Also copy its **client secret** into `MAIN_VITE_HYPERDRIVE_GOOGLE_CLIENT_SECRET` (Google requires
+     it). Never paste it into chats, issues or git.
 2. No redirect URI needs registering: Desktop clients accept loopback redirects (ADR 0010 source G1).
 3. Scopes on the consent screen: `openid`, `email`, `profile`,
    `https://www.googleapis.com/auth/drive.readonly`.
@@ -78,6 +85,18 @@ A provider without a valid id shows "Not available in this build".
      `MAIN_VITE_HYPERDRIVE_DROPBOX_REDIRECT_HOST=localhost`.
 3. *Permissions*: `account_info.read`, `files.metadata.read`, `files.content.read`.
 4. Copy the **App key**. Don't use the app secret.
+
+## Live results
+
+First live run on 2026-12-01 (owner's PC, development build; results as reported by the owner):
+
+| Step | Result |
+| --- | --- |
+| 6 Connect Google Drive, **without** the client secret | **Failed live**: Google's token endpoint answered "client secret is missing"; the app stopped with "refused this build's sign-in setup" as designed. Owner decision A: build in the Desktop client's secret |
+| 6 Connect Google Drive, with the secret | **Passed live** |
+| 2 Connect Dropbox (127.0.0.1 redirects, PKCE, no secret) | **Passed live**: so Dropbox accepts the `127.0.0.1` redirects and returns a refresh token with PKCE |
+| 3/5 Browse, mount H:, open files (incl. a video in VLC) | First try **Failed live**: every open on the new direct mount hit an agent `NullPointerException` (a backend-grant expiry check that direct mounts don't have). Fixed (`VfsReadService.requireActive`, test `DirectMountApiTest.directMountOpensAndReadsFilesFromBothProviders`); after the fix **Passed live** |
+| 1, 4, 7–16 | Not executed one by one (the owner reported "everything working"); still to run, especially 12–14 (Disconnect, Dropbox revoke, Google manual revoke) and 16 (7-day expiry) |
 
 ## Manual test checklist: live sign-in (CI can't do this)
 
@@ -104,10 +123,10 @@ above. **No backend and no Docker are needed.**
 | 15 | Search the `npm run dev` console output for `ya29.`, `sl.`, `code=`, `state=` | Nothing found |
 | 16 | (Later, after about 7 days) | Google shows *Needs reconnect* by itself (Testing-mode expiry) |
 
-**Known unverified points this checklist settles:**
-- step 6: whether Google's token endpoint accepts a Desktop client **without** its secret. If it
-  answers "client secret is missing", the app shows "refused this build's sign-in setup" and the owner
-  decides (Batch 14 rule: no secret without approval);
+**Known points this checklist settles** (results above, under [Live results](#live-results)):
+- step 6: **settled 2026-12-01 (failed live without the secret):** Google's token endpoint refuses a
+  Desktop client without its secret ("client secret is missing"). Owner decision A: the secret is
+  built in. Re-run step 6 with it;
 - step 2: whether Dropbox accepts the `127.0.0.1` redirects;
 - step 2: whether PKCE with `token_access_type=offline` returns a refresh token (the app refuses to
   connect without one).

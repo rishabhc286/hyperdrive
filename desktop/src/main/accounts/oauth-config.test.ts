@@ -6,7 +6,7 @@ const GOOGLE_ID = '123456789012-abcdefghijklmnopqrstuvwxyz012345.apps.googleuser
 const DROPBOX_KEY = 'abcd1234efgh567';
 
 describe('resolveOAuthConfig', () => {
-  it('builds both providers from public client ids, with PKCE-only (no secret) settings', () => {
+  it('builds both providers from their client ids; without a configured secret none is used', () => {
     const config = resolveOAuthConfig({
       MAIN_VITE_HYPERDRIVE_GOOGLE_CLIENT_ID: GOOGLE_ID,
       MAIN_VITE_HYPERDRIVE_DROPBOX_APP_KEY: DROPBOX_KEY
@@ -26,7 +26,23 @@ describe('resolveOAuthConfig', () => {
       scopes: ['account_info.read', 'files.metadata.read', 'files.content.read'],
       redirect: { host: '127.0.0.1', ports: DEFAULT_DROPBOX_PORTS }
     });
-    expect(JSON.stringify(config)).not.toMatch(/secret/i);
+    expect(config.GOOGLE_DRIVE?.clientSecret).toBeNull();
+    expect(config.DROPBOX?.clientSecret).toBeNull();
+  });
+
+  it("takes Google's Desktop client secret (Google requires it), never one for Dropbox", () => {
+    const secret = 'GOCSPX-fake-0123456789abcdefghij';
+    const config = resolveOAuthConfig({
+      MAIN_VITE_HYPERDRIVE_GOOGLE_CLIENT_ID: GOOGLE_ID,
+      MAIN_VITE_HYPERDRIVE_GOOGLE_CLIENT_SECRET: `  ${secret}  `,
+      MAIN_VITE_HYPERDRIVE_DROPBOX_APP_KEY: DROPBOX_KEY
+    });
+    expect(config.GOOGLE_DRIVE?.clientSecret).toBe(secret);
+    expect(config.DROPBOX?.clientSecret).toBeNull();
+    for (const bad of ['short', 'has space inside 0123456789', 'GOCSPX-"quoted"-0123456789', 'x'.repeat(65)]) {
+      const c = resolveOAuthConfig({ MAIN_VITE_HYPERDRIVE_GOOGLE_CLIENT_ID: GOOGLE_ID, MAIN_VITE_HYPERDRIVE_GOOGLE_CLIENT_SECRET: bad });
+      expect(c.GOOGLE_DRIVE?.clientSecret).toBeNull(); // malformed: not sent (Google then answers client_secret_required)
+    }
   });
 
   it('marks a provider unavailable when its id is missing or malformed', () => {

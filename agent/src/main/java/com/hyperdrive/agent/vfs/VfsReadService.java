@@ -579,7 +579,14 @@ public final class VfsReadService {
     }
 
     private void requireActive(MountRegistry.Mount mount) throws ReadException {
-        if (!mount.grantExpiresAt().isAfter(clock.instant())) {
+        // A direct (model C) mount has no backend grant and so no grant expiry: it stays valid until it
+        // is unmounted or replaced (checked through its generation). Each read still needs a live
+        // provider credential. Batch 14 live defect: this used to dereference the missing expiry.
+        if (mount.direct()) {
+            return;
+        }
+        Instant expires = mount.grantExpiresAt();
+        if (expires == null || !expires.isAfter(clock.instant())) {
             throw new ReadException("authorization_expired", 401);
         }
     }
