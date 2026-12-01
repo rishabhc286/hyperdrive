@@ -77,6 +77,6 @@ live before public Dropbox launch.
   (**UNVERIFIED** whether Dropbox requires an owned domain).
 - URLs on consent screens and approval forms are a pain to change later.
 
-**Recommendation:** buy the domain **before the website goes public** (that is, before the public
-Dropbox launch), not before. That keeps the cost at zero until it's needed, and the same URLs then
-serve Google verification later. This is an owner decision.
+**Owner decision (2026-12-01): later.** The domain is bought **before the website goes public**
+(that is, before the public Dropbox launch), not now. That keeps the cost at zero until it's
+needed, and the same URLs then serve Google verification later.

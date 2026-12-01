@@ -139,7 +139,7 @@ There is no HyperDrive sign-in, so "logout" becomes **Remove all accounts from t
 | --- | --- | --- |
 | **Disconnect** (per account; unchanged rule) | Cancel reads, invalidate handles, purge that account's cache, delete its token file | Nothing. Local unlinking only, no silent revocation |
 | **Revoke access and disconnect** (Dropbox, explicit) | As Disconnect | `POST /2/auth/token/revoke` (D3) before the local delete; if it fails, the user is told and can retry or disconnect locally |
-| **Revoke** (Google) | As Disconnect | Proposed: **manual-only stays** (link to myaccount.google.com/permissions) until the project-wide wording in G1 is clarified. The old blocker (sign-in and Drive sharing one Cloud project) goes away in model C. |
+| **Revoke** (Google) | As Disconnect | **Manual-only stays** (owner, 2026-12-01): link to myaccount.google.com/permissions until the project-wide wording in G1 is clarified. The old blocker (sign-in and Drive sharing one Cloud project) goes away in model C. |
 | **Remove all accounts from this PC** | Disconnect every account, end the cache session, delete the cache key and all token files | Nothing (each Dropbox account still offers explicit revoke first) |
 | **Uninstall** | Asks whether to remove local data. If yes: as "Remove all accounts" plus settings and logs | Nothing. Uninstall text says how to revoke at Google/Dropbox |
 
