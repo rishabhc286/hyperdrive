@@ -1,6 +1,5 @@
 import type { AgentStatus } from '../../shared/agent';
 import { AgentStatusCard, agentStateLabel } from './AgentStatusCard';
-import type { SafeUser } from '../../shared/auth';
 import type { StorageApi, StorageProvider } from '../../shared/storage';
 import type { CacheApi } from '../../shared/cache';
 import type { StreamingApi } from '../../shared/streaming';
@@ -12,7 +11,6 @@ import { CloudAccounts } from './CloudAccounts';
 import { FilesBrowser } from './FilesBrowser';
 import { accountTitle } from './storage-format';
 import type { AccountsState, ConnectionFlow } from './useStorage';
-import type { BackendStatus } from './useBackendHealth';
 
 export const SECTIONS = [
   { id: 'overview', label: 'Overview' },
@@ -26,9 +24,6 @@ export type SectionId = (typeof SECTIONS)[number]['id'];
 
 interface SectionViewProps {
   readonly section: SectionId;
-  readonly user: SafeUser;
-  readonly backendStatus: BackendStatus;
-  readonly onRecheckBackend: () => void;
   readonly onNavigate: (section: SectionId) => void;
   readonly storage: StorageApi;
   readonly cache: CacheApi;
@@ -75,16 +70,13 @@ export function SectionView(props: SectionViewProps) {
     case 'performance':
       return <Performance cache={props.cache} streaming={props.streaming} />;
     case 'settings':
-      return <Settings user={props.user} backendStatus={props.backendStatus} agentStatus={props.agentStatus} cache={props.cache} streaming={props.streaming} />;
+      return <Settings agentStatus={props.agentStatus} cache={props.cache} streaming={props.streaming} />;
   }
 }
 
 const NO_ACCOUNTS = 'No cloud accounts connected.';
 
 function Overview({
-  user,
-  backendStatus,
-  onRecheckBackend,
   onNavigate,
   accounts,
   agentStatus,
@@ -96,21 +88,8 @@ function Overview({
   return (
     <section aria-labelledby="overview-title">
       <h1 id="overview-title">Overview</h1>
-      <p className="muted">Signed in as @{user.username}.</p>
+      <p className="muted">Everything runs on this PC: no HyperDrive account and no server.</p>
       <div className="cards">
-        <article className="card" aria-labelledby="backend-card-title">
-          <h2 id="backend-card-title">Backend</h2>
-          <p>{backendDescription(backendStatus)}</p>
-          <button
-            type="button"
-            className="button"
-            onClick={onRecheckBackend}
-            disabled={backendStatus.state === 'checking'}
-          >
-            Check again
-          </button>
-        </article>
-
         <article className="card" aria-labelledby="accounts-card-title">
           <h2 id="accounts-card-title">Cloud accounts</h2>
           {connected.length === 0 ? (
@@ -146,28 +125,6 @@ function Overview({
   );
 }
 
-function backendDescription(status: BackendStatus): string {
-  switch (status.state) {
-    case 'checking':
-      return 'Checking whether the HyperDrive backend is reachable…';
-    case 'connected':
-      return 'The HyperDrive backend is running and responded to its health check.';
-    case 'unavailable':
-      switch (status.reason) {
-        case 'timeout':
-          return 'The HyperDrive backend did not respond in time.';
-        case 'unexpected-response':
-          return 'Something answered at the backend address, but it did not respond like the HyperDrive backend.';
-        case 'misconfigured':
-          return 'The backend address is not configured correctly. Check HYPERDRIVE_BACKEND_URL.';
-        case 'no-bridge':
-          return 'The desktop bridge is unavailable, so the backend cannot be checked.';
-        case 'unreachable':
-          return 'The HyperDrive backend could not be reached. Start it and check again.';
-      }
-  }
-}
-
 function Performance({ cache, streaming }: { cache: CacheApi; streaming: StreamingApi }) {
   return (
     <section aria-labelledby="performance-title">
@@ -183,14 +140,10 @@ function Performance({ cache, streaming }: { cache: CacheApi; streaming: Streami
 }
 
 function Settings({
-  user,
-  backendStatus,
   agentStatus,
   cache,
   streaming
 }: {
-  user: SafeUser;
-  backendStatus: BackendStatus;
   agentStatus: AgentStatus | null;
   cache: CacheApi;
   streaming: StreamingApi;
@@ -200,21 +153,12 @@ function Settings({
       <h1 id="settings-title">Settings</h1>
       <StreamingSettingsPanel streaming={streaming} />
       <CacheSettingsPanel cache={cache} />
-      <h2 className="subheading">Account</h2>
-      <dl className="facts">
-        <dt>Username</dt>
-        <dd>@{user.username}</dd>
-        <dt>Name</dt>
-        <dd>{user.displayName ?? "Not provided"}</dd>
-        <dt>Signed in with</dt>
-        <dd>Google (sign-in identity only; Drive is connected separately in Cloud Accounts)</dd>
-      </dl>
       <h2 className="subheading">About this build</h2>
       <dl className="facts">
         <dt>Build</dt>
         <dd>Development build</dd>
-        <dt>Backend</dt>
-        <dd>{backendStatus.state === 'checking' ? 'Checking' : backendStatus.state === 'connected' ? 'Connected' : 'Unavailable'}</dd>
+        <dt>Sign-in</dt>
+        <dd>Directly with Google Drive and Dropbox from this app (no HyperDrive server)</dd>
         <dt>Local agent</dt>
         <dd>
           {agentStateLabel(agentStatus)}

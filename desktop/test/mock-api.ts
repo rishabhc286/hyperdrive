@@ -3,44 +3,12 @@ import type { VirtualDriveApi, VirtualDriveStatus } from '../src/shared/vfs';
 import { DEFAULT_STREAMING_SETTINGS, type StreamingApi, type StreamingSettingsView } from '../src/shared/streaming';
 import { act } from '@testing-library/react';
 import { vi } from 'vitest';
-import type { AuthApi, AuthStatus, SafeUser } from '../src/shared/auth';
-import type { BackendHealth, HyperdriveApi } from '../src/shared/backend-health';
+import type { HyperdriveApi } from '../src/shared/api';
 import type { StorageApi } from '../src/shared/storage';
 import type { AgentApi, AgentStatus } from '../src/shared/agent';
 
-export const ONBOARDED_USER: SafeUser = {
-  id: '11111111-1111-1111-1111-111111111111',
-  username: 'Test_User',
-  displayName: 'Test User',
-  onboardingComplete: true
-};
-
-export const NEW_USER: SafeUser = { ...ONBOARDED_USER, username: null, onboardingComplete: false };
-
-export function status(phase: AuthStatus['phase'], extra: Partial<AuthStatus> = {}): AuthStatus {
-  return { phase, user: null, sessionPersistence: 'encrypted', ...extra };
-}
-
-/** A fake preload bridge. `push` simulates a status event from the main process. */
-export function createMockApi(initial: AuthStatus, health: BackendHealth | 'pending' = 'pending') {
-  let current = initial;
-  let listener: ((s: AuthStatus) => void) | null = null;
-
-  const auth = {
-    getStatus: vi.fn<AuthApi['getStatus']>(() => Promise.resolve(current)),
-    signInWithGoogle: vi.fn<AuthApi['signInWithGoogle']>(() => Promise.resolve()),
-    cancelSignIn: vi.fn<AuthApi['cancelSignIn']>(() => Promise.resolve()),
-    completeOnboarding: vi.fn<AuthApi['completeOnboarding']>(() => Promise.resolve({ ok: true })),
-    signOut: vi.fn<AuthApi['signOut']>(() => Promise.resolve({ serverRevocationConfirmed: true })),
-    retry: vi.fn<AuthApi['retry']>(() => Promise.resolve()),
-    onStatusChange: vi.fn<AuthApi['onStatusChange']>((l) => {
-      listener = l;
-      return () => {
-        listener = null;
-      };
-    })
-  };
-
+/** A fake preload bridge (Batch 14: no HyperDrive sign-in and no backend health). */
+export function createMockApi() {
   const storage = createMockStorage();
   const agent = createMockAgent();
   const cache = createMockCache();
@@ -48,10 +16,6 @@ export function createMockApi(initial: AuthStatus, health: BackendHealth | 'pend
   const streaming = createMockStreaming();
 
   const api: HyperdriveApi = {
-    checkBackendHealth: vi.fn(() =>
-      health === 'pending' ? new Promise<BackendHealth>(() => {}) : Promise.resolve(health)
-    ),
-    auth,
     storage,
     agent: agent.api,
     cache,
@@ -59,19 +23,7 @@ export function createMockApi(initial: AuthStatus, health: BackendHealth | 'pend
     streaming
   };
 
-  return {
-    api,
-    auth,
-    storage,
-    agent,
-    cache,
-    vfs,
-    streaming,
-    push(next: AuthStatus) {
-      current = next;
-      act(() => listener?.(next));
-    }
-  };
+  return { api, storage, agent, cache, vfs, streaming };
 }
 
 /** Fake storage bridge; every method resolves with an empty success unless a test overrides it. */

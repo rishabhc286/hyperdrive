@@ -1,80 +1,37 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
-import { createMockApi, ONBOARDED_USER, status } from '../../../test/mock-api';
-import type { BackendHealth, HyperdriveApi } from '../../shared/backend-health';
+import { describe, expect, it } from 'vitest';
+import { createMockApi } from '../../../test/mock-api';
 import { App } from './App';
 
-const signedIn = () => status('signed-in', { user: ONBOARDED_USER });
-
-async function renderSignedIn(health: BackendHealth | 'pending' = 'pending') {
-  const mock = createMockApi(signedIn(), health);
+async function renderApp() {
+  const mock = createMockApi();
   render(<App api={mock.api} />);
   await screen.findByRole('navigation', { name: 'Main' });
   return mock;
 }
 
-describe('signed-in shell', () => {
-  it('shows branding, the development build indicator and the username', async () => {
-    await renderSignedIn();
+describe('app shell (Batch 14: no HyperDrive sign-in)', () => {
+  it('opens straight into the shell: branding and the development build indicator, no sign-in or backend', async () => {
+    await renderApp();
     expect(screen.getByText('HyperDrive')).toBeInTheDocument();
     expect(screen.getAllByText('Development build').length).toBeGreaterThan(0);
-    expect(screen.getByLabelText('Signed in as')).toHaveTextContent('@Test_User');
+    expect(screen.queryByRole('button', { name: 'Sign out' })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Backend/)).not.toBeInTheDocument();
+    expect(screen.getByText(/no HyperDrive account and no server/)).toBeInTheDocument();
   });
 
   it('keeps the honest empty state and never implies Drive is connected', async () => {
-    await renderSignedIn();
+    await renderApp();
     expect(await screen.findByText('No cloud accounts connected.')).toBeInTheDocument();
     expect(screen.queryByText(/mounted/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/drive connected/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/\d+(\.\d+)?\s?(MB|GB|MiB|GiB)\/s/)).not.toBeInTheDocument();
   });
 
-  it('sign out calls the bridge', async () => {
-    const mock = await renderSignedIn();
-    await userEvent.click(screen.getByRole('button', { name: 'Sign out' }));
-    expect(mock.auth.signOut).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe('backend status', () => {
-  it('shows "checking" while the health check is in flight', async () => {
-    await renderSignedIn('pending');
-    expect(screen.getByRole('status')).toHaveTextContent('Backend: checking');
-  });
-
-  it('shows "connected" when the backend is healthy', async () => {
-    await renderSignedIn({ state: 'connected' });
-    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Backend: connected'));
-    expect(screen.getByText(/responded to its health check/)).toBeInTheDocument();
-  });
-
-  it('shows "unavailable" when the backend cannot be reached', async () => {
-    await renderSignedIn({ state: 'unavailable', reason: 'unreachable' });
-    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Backend: unavailable'));
-    expect(screen.getByText(/could not be reached/)).toBeInTheDocument();
-  });
-
-  it('shows "unavailable" when the bridge call rejects instead of crashing', async () => {
-    const mock = createMockApi(signedIn());
-    const api: HyperdriveApi = { ...mock.api, checkBackendHealth: vi.fn(() => Promise.reject(new Error('ipc failed'))) };
-    render(<App api={api} />);
-    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Backend: unavailable'));
-  });
-
-  it('re-checks on demand and reflects a recovered backend', async () => {
-    const mock = createMockApi(signedIn());
-    const check = vi
-      .fn<HyperdriveApi['checkBackendHealth']>()
-      .mockResolvedValueOnce({ state: 'unavailable', reason: 'timeout' })
-      .mockResolvedValueOnce({ state: 'connected' });
-    render(<App api={{ ...mock.api, checkBackendHealth: check }} />);
-    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Backend: unavailable'));
-
-    await userEvent.click(screen.getByRole('button', { name: 'Check again' }));
-
-    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Backend: connected'));
-    expect(check).toHaveBeenCalledTimes(2);
+  it('explains instead of crashing when the desktop bridge is missing', () => {
+    render(<App api={undefined} />);
+    expect(screen.getByRole('heading', { name: 'HyperDrive can’t start' })).toBeInTheDocument();
   });
 });
 
@@ -82,7 +39,7 @@ describe('sidebar navigation', () => {
   const nav = () => within(screen.getByRole('navigation', { name: 'Main' }));
 
   it('lists the five sections and marks Overview as current', async () => {
-    await renderSignedIn();
+    await renderApp();
     const labels = nav()
       .getAllByRole('button')
       .map((b) => b.textContent);
@@ -96,7 +53,7 @@ describe('sidebar navigation', () => {
     ['Performance', 'Local chunk cache'],
     ['Settings', 'File cache']
   ])('switches to %s with its own content', async (label, text) => {
-    await renderSignedIn();
+    await renderApp();
     await userEvent.click(nav().getByRole('button', { name: label }));
 
     expect(screen.getByRole('heading', { level: 1, name: label })).toBeInTheDocument();
@@ -106,7 +63,7 @@ describe('sidebar navigation', () => {
   });
 
   it('is keyboard operable', async () => {
-    await renderSignedIn();
+    await renderApp();
     const user = userEvent.setup();
     await user.tab();
     expect(nav().getByRole('button', { name: 'Overview' })).toHaveFocus();
@@ -115,24 +72,24 @@ describe('sidebar navigation', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Files' })).toBeInTheDocument();
   });
 
-  it('settings shows the account and that sign-in has no Drive access', async () => {
-    await renderSignedIn();
+  it('settings says sign-in is direct, with no HyperDrive server', async () => {
+    await renderApp();
     await userEvent.click(nav().getByRole('button', { name: 'Settings' }));
-    expect(screen.getByText('@Test_User', { selector: 'dd' })).toBeInTheDocument();
-    expect(screen.getByText(/sign-in identity only; Drive is connected separately/)).toBeInTheDocument();
+    expect(screen.getByText(/Directly with Google Drive and Dropbox from this app/)).toBeInTheDocument();
+    expect(screen.queryByText(/@/)).not.toBeInTheDocument();
   });
 });
 
 describe('cloud account connection buttons', () => {
-  it('"Connect Google Drive" is available (Batch 3)', async () => {
-    await renderSignedIn();
+  it('"Connect Google Drive" is available and explains the direct, on-this-PC sign-in', async () => {
+    await renderApp();
     await userEvent.click(screen.getByRole('button', { name: 'Cloud Accounts' }));
     expect(screen.getByRole('button', { name: 'Connect Google Drive' })).toBeEnabled();
-    expect(screen.getByText(/separate from signing in to HyperDrive/)).toBeInTheDocument();
+    expect(screen.getByText(/your browser opens the provider’s own sign-in/)).toBeInTheDocument();
   });
 
-  it('"Connect Dropbox" is available (Batch 4)', async () => {
-    await renderSignedIn();
+  it('"Connect Dropbox" is available', async () => {
+    await renderApp();
     await userEvent.click(screen.getByRole('button', { name: 'Cloud Accounts' }));
     expect(await screen.findByRole('button', { name: 'Connect Dropbox' })).toBeEnabled();
   });

@@ -1,7 +1,7 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
-import { AGENT_READY, createMockApi, ONBOARDED_USER, status } from '../../../test/mock-api';
+import { AGENT_READY, createMockApi } from '../../../test/mock-api';
 import type { AgentStatus } from '../../shared/agent';
 import type { ConnectedAccount } from '../../shared/storage';
 import { App } from './App';
@@ -9,7 +9,7 @@ import { App } from './App';
 const FAILED: AgentStatus = { ...AGENT_READY, state: 'failed', agentVersion: null, uptimeMillis: null, capabilities: null, error: 'java-not-found' };
 
 async function renderApp(agent: AgentStatus) {
-  const mock = createMockApi(status('signed-in', { user: ONBOARDED_USER }));
+  const mock = createMockApi();
   mock.agent.set(agent);
   const view = render(<App api={mock.api} />);
   await screen.findByRole('navigation', { name: 'Main' });
@@ -28,7 +28,7 @@ describe('Local agent status', () => {
     expect(card()).not.toHaveTextContent(/doesn’t cache anything or create a drive yet/);
     // The other surfaces keep their own, separate status.
     expect(await screen.findByRole('article', { name: 'Virtual drive' })).toHaveTextContent(/Read-only virtual drive/);
-    expect(screen.getByRole('article', { name: 'Backend' })).toBeInTheDocument();
+    expect(screen.queryByRole('article', { name: 'Backend' })).not.toBeInTheDocument(); // Batch 14: no backend
     expect(document.body.textContent).not.toMatch(/mounted|cached \d|MB\/s|Drive connected/i);
   });
 
@@ -97,7 +97,7 @@ describe('Local agent status', () => {
       lastErrorCode: null,
       contentReadGranted: true
     };
-    const mock = createMockApi(status('signed-in', { user: ONBOARDED_USER }));
+    const mock = createMockApi();
     mock.agent.set(FAILED);
     mock.storage.listAccounts.mockResolvedValue({ ok: true, value: [account] });
     mock.storage.listFiles.mockResolvedValue({

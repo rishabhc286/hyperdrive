@@ -1,5 +1,4 @@
-import { SessionExpiredError } from '../auth/auth-manager';
-import { ApiError, BackendUnreachableError, type ReadCredential } from '../auth/backend-api';
+import { AccountError, type ReadCredential } from '../accounts/account-manager';
 
 /** Failure codes the agent accepts on /local/v1/vfs/mount/credential-failed (CredentialBroker.FAILURE_CODES). */
 export type RenewalFailureCode =
@@ -16,8 +15,11 @@ export type PumpPath = '/local/v1/vfs/credential-requests' | '/local/v1/vfs/moun
 export interface CredentialPumpDeps {
   /** Authenticated POST to the agent (launch secret), main process only. */
   readonly post: (path: PumpPath, body: unknown, timeoutMs: number, signal: AbortSignal) => Promise<{ status: number; body: Uint8Array }>;
-  /** POST /api/v1/accounts/{id}/read-credentials with the signed-in session (Batch 6 delegation). */
-  readonly issueCredential: (accountId: string) => Promise<ReadCredential>;
+  /**
+   * Batch 14: a provider access token from the account manager on this PC. `forceRefresh` when the
+   * agent reports that the provider rejected the previous token.
+   */
+  readonly issueCredential: (accountId: string, options?: { forceRefresh?: boolean }) => Promise<ReadCredential>;
   readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
 }
 
@@ -26,16 +28,21 @@ const POLL_TIMEOUT_MS = 30_000; // the agent answers within 25 s
 const MAX_ACCOUNTS_PER_POLL = 32;
 const DECODER = new TextDecoder();
 
-/** Maps a failed delegation to the agent's renewal failure codes (never a token or message). */
+/** Maps a failed credential to the agent's renewal failure codes (never a token or message). */
 export function classifyRenewalFailure(error: unknown): RenewalFailureCode {
-  if (error instanceof SessionExpiredError) return 'session_expired';
-  if (error instanceof BackendUnreachableError) return 'backend_unavailable';
-  if (error instanceof ApiError) {
-    if (error.code === 'account_needs_reconnect') return 'needs_reconnect';
-    if (error.code === 'content_permission_missing') return 'content_permission_missing';
-    if (error.status === 404) return 'account_not_found';
-    if (error.status === 401) return 'session_expired';
-    if (error.status === 429) return 'rate_limited';
+  if (error instanceof AccountError) {
+    switch (error.code) {
+      case 'needs-reconnect':
+        return 'needs_reconnect';
+      case 'content-permission-missing':
+        return 'content_permission_missing';
+      case 'not-found':
+        return 'account_not_found';
+      case 'rate-limited':
+        return 'rate_limited';
+      case 'provider-unavailable':
+        return 'backend_unavailable'; // the agent's transient "couldn't get one right now" code
+    }
   }
   return 'backend_unavailable';
 }
@@ -43,7 +50,7 @@ export function classifyRenewalFailure(error: unknown): RenewalFailureCode {
 /**
  * Credential renewal for mounted reads (Batch 9, ADR 0005), entirely in the main process: no
  * renderer window is involved. While a drive generation is mounted it long-polls the agent for
- * accounts that need a delegated provider credential, obtains each with the signed-in session and
+ * accounts that need a delegated provider credential, obtains each from the account manager (Batch 14) and
  * installs it for that same generation. One renewal per account at a time; stop() (unmount, logout,
  * disconnect, agent restart, quit) aborts everything, and a credential obtained after stop() is
  * never handed to the agent. The agent itself refuses installs for an old generation.
@@ -94,26 +101,26 @@ export class VfsCredentialPump {
         continue;
       }
       backoff = 0;
-      for (const accountId of requestedAccounts(response.body)) {
+      for (const { accountId, refresh } of requestedAccounts(response.body)) {
         if (this.inFlight.has(accountId)) continue; // one renewal per account at a time
         this.inFlight.add(accountId);
-        void this.renew(generation, accountId, signal).finally(() => {
+        void this.renew(generation, accountId, refresh, signal).finally(() => {
           if (!signal.aborted) this.inFlight.delete(accountId);
         });
       }
     }
   }
 
-  private async renew(generation: number, accountId: string, signal: AbortSignal): Promise<void> {
+  private async renew(generation: number, accountId: string, refresh: boolean, signal: AbortSignal): Promise<void> {
     let credential: ReadCredential;
     try {
-      credential = await this.deps.issueCredential(accountId);
+      credential = await this.deps.issueCredential(accountId, refresh ? { forceRefresh: true } : {});
     } catch (error) {
       if (signal.aborted) return;
       await this.report(generation, accountId, classifyRenewalFailure(error), signal);
       return;
     }
-    // Logout/unmount/disconnect while the backend answered: the credential is dropped here.
+    // Unmount/disconnect while the token was being obtained: the credential is dropped here.
     if (signal.aborted || credential.accountId !== accountId) return;
     try {
       const r = await this.deps.post(
@@ -142,15 +149,20 @@ export class VfsCredentialPump {
   }
 }
 
-function requestedAccounts(body: Uint8Array): string[] {
+/** The agent's requests; `refresh` (Batch 14) = the provider rejected the previous token. */
+function requestedAccounts(body: Uint8Array): { accountId: string; refresh: boolean }[] {
   try {
     const parsed: unknown = JSON.parse(DECODER.decode(body));
     const requests = (parsed as { requests?: unknown }).requests;
     if (!Array.isArray(requests)) return [];
-    const ids = requests
-      .map((r) => (typeof r === 'object' && r !== null ? (r as { accountId?: unknown }).accountId : undefined))
-      .filter((id): id is string => typeof id === 'string' && UUID_RE.test(id));
-    return [...new Set(ids)].slice(0, MAX_ACCOUNTS_PER_POLL);
+    const seen = new Map<string, boolean>();
+    for (const r of requests) {
+      if (typeof r !== 'object' || r === null) continue;
+      const { accountId, refresh } = r as { accountId?: unknown; refresh?: unknown };
+      if (typeof accountId !== 'string' || !UUID_RE.test(accountId)) continue;
+      seen.set(accountId, (seen.get(accountId) ?? false) || refresh === true);
+    }
+    return [...seen].slice(0, MAX_ACCOUNTS_PER_POLL).map(([accountId, refresh]) => ({ accountId, refresh }));
   } catch {
     return [];
   }

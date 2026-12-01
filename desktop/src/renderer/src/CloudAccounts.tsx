@@ -15,7 +15,7 @@ export interface CloudAccountsProps {
   readonly accounts: AccountsState;
   readonly onReloadAccounts: () => void;
   readonly connection: ConnectionFlow;
-  /** null until the backend has said which providers it can connect. */
+  /** null until the app has said which providers this build can connect. */
   readonly availability: ReadonlyMap<StorageProvider, boolean> | null;
   readonly onConnect: (provider: StorageProvider) => void;
   readonly onCancelConnection: () => void;
@@ -32,9 +32,9 @@ export function CloudAccounts(props: CloudAccountsProps) {
     <section aria-labelledby="accounts-title">
       <h1 id="accounts-title">Cloud Accounts</h1>
       <p className="muted">
-        Connecting a storage account is separate from signing in to HyperDrive. You can connect several Google Drive
-        and Dropbox accounts, including ones that use a different email from your HyperDrive sign-in. Access is
-        read-only.
+        Connect Google Drive and Dropbox accounts straight from this app: your browser opens the provider’s own sign-in
+        page. There is no HyperDrive account or server, and your access stays on this PC (encrypted for your Windows
+        user). Access is read-only.
       </p>
 
       <ConnectionNotice {...props} />
@@ -54,7 +54,7 @@ export function CloudAccounts(props: CloudAccountsProps) {
               </span>
               {unavailable && (
                 <span className="muted small" id={noteId}>
-                  Not configured on this HyperDrive server.
+                  Not available in this build.
                 </span>
               )}
               <button
@@ -136,8 +136,8 @@ function ConnectionNotice({ connection, onCancelConnection, onDismissConnection,
       return (
         <Dismissable kind="warn" onDismiss={onDismissConnection}>
           {connection.reason === 'cancel-unconfirmed'
-            ? 'Stopped waiting, but HyperDrive couldn’t confirm the cancellation with the backend. If you finish in the browser, the account may still be connected.'
-            : 'Stopped checking because the backend didn’t respond. If you finished in the browser, the account may still appear after a refresh.'}
+            ? 'Stopped waiting, but HyperDrive couldn’t confirm the cancellation. If you finish in the browser, the account may still be connected.'
+            : 'Stopped checking because HyperDrive didn’t get an answer. If you finished in the browser, the account may still appear after a refresh.'}
         </Dismissable>
       );
     case 'start-failed':
@@ -181,10 +181,17 @@ function Dismissable({
 export function manualRevokeHint(provider: StorageProvider): string {
   return provider === 'DROPBOX'
     ? 'To remove HyperDrive’s authorization in Dropbox yourself, open dropbox.com/account/connected_apps (Settings → Apps), choose HyperDrive and click Disconnect.'
-    : 'To remove HyperDrive’s authorization in Google, open myaccount.google.com/permissions (Third-party apps with account access) and remove HyperDrive. Google removes everything this Google account granted to this HyperDrive server’s Google project: every Drive connection of this Google account on this server stops working, and signing in to HyperDrive with it may ask for consent again.';
+    : 'HyperDrive doesn’t revoke Google access itself. To remove it, open myaccount.google.com/permissions (Third-party apps with account access) and remove HyperDrive. This removes HyperDrive’s Google Drive access for this Google account everywhere, also on your other PCs.';
 }
 
-/** What the user is told after "Revoke access and disconnect". Never claims more than the backend reported. */
+/** Why an account needs reconnecting. Google is in Testing status: its sign-in expires about every 7 days. */
+export function reconnectReason(provider: StorageProvider): string {
+  return provider === 'GOOGLE_DRIVE'
+    ? 'Google Drive access ended. While HyperDrive’s Google app is in testing, Google ends the access about every 7 days, and it also ends if you removed it in your Google account. Reconnect to continue.'
+    : 'Dropbox no longer accepts this connection (for example, access was removed in Dropbox). Reconnect to continue.';
+}
+
+/** What the user is told after "Revoke access and disconnect". Never claims more than Dropbox reported. */
 export function revokeOutcomeMessage(label: string, result: RevokeResult): string {
   const local = result.disconnected
     ? `${label} was disconnected from HyperDrive and its stored access was deleted.`
@@ -292,7 +299,10 @@ function AccountList({ storage, accounts, onReloadAccounts, onConnect, busy }: C
                 {account.displayName && account.email && <span className="muted small">{account.displayName}</span>}
                 <span className="muted small">Connected {formatDate(account.connectedAt)} · read-only</span>
                 {account.status === 'NEEDS_RECONNECT' ? (
-                  <span className="badge badge-warn">Needs reconnect</span>
+                  <>
+                    <span className="badge badge-warn">Needs reconnect</span>
+                    <span className="muted small">{reconnectReason(account.provider)}</span>
+                  </>
                 ) : (
                   <span className="badge badge-ok">Connected</span>
                 )}
@@ -308,10 +318,9 @@ function AccountList({ storage, accounts, onReloadAccounts, onConnect, busy }: C
                   <p className="small">
                     Revoke HyperDrive’s {name} access and disconnect {label}? HyperDrive asks {name} to disable the
                     authorization this connection uses (its refresh token and the access tokens issued from it), then
-                    disconnects it here even if {name} doesn’t confirm. Other HyperDrive connections to the same {name}{' '}
-                    account (other HyperDrive users or servers) hold their own authorizations and aren’t revoked. Nothing
-                    in your {name} is deleted. To use this account in HyperDrive again, connect it and approve access
-                    again.
+                    disconnects it here even if {name} doesn’t confirm. HyperDrive on other PCs holds its own
+                    authorization and isn’t revoked. Nothing in your {name} is deleted. To use this account in HyperDrive
+                    again, connect it and approve access again.
                   </p>
                   <div className="actions">
                     <button
@@ -335,9 +344,9 @@ function AccountList({ storage, accounts, onReloadAccounts, onConnect, busy }: C
               ) : confirming?.id === account.id ? (
                 <div className="confirm" role="group" aria-label={`Confirm disconnecting ${name} ${label}`}>
                   <p className="small">
-                    Disconnect {name} {label} from HyperDrive? HyperDrive deletes its stored access and cached file data
-                    for this account only. This does not revoke HyperDrive’s authorization at {name} and does not delete
-                    anything in {name}. Your other accounts stay connected, and you stay signed in to HyperDrive.{' '}
+                    Disconnect {name} {label} from HyperDrive? HyperDrive deletes the access it stored on this PC and
+                    this account’s cached file data, and unmounts the drive. This does not revoke HyperDrive’s
+                    authorization at {name} and does not delete anything in {name}. Your other accounts stay connected.{' '}
                     {manualRevokeHint(account.provider)}
                   </p>
                   <div className="actions">

@@ -3,8 +3,7 @@ import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import type { StorageFile } from '../../shared/storage';
 import { AgentUnavailableError, type AgentPostPath, type AgentPostResponse } from '../agent/agent-manager';
-import { SessionExpiredError } from '../auth/auth-manager';
-import { ApiError, type ReadCredential } from '../auth/backend-api';
+import { AccountError, type ReadCredential } from '../accounts/account-manager';
 import { ReadCoordinator, type AgentPort } from './read-coordinator';
 
 const ACCOUNT = '6f1c2a8e-1b2c-4d3e-8f90-123456789abc';
@@ -58,6 +57,8 @@ function setup(options: { readReplies?: AgentPostResponse[]; instance?: string |
   const calls: { path: AgentPostPath; body: Record<string, unknown> }[] = [];
   const readReplies = [...(options.readReplies ?? [])];
   let instance: string | null = options.instance === undefined ? 'inst-1' : options.instance;
+  // Batch 14: file metadata comes from the provider through the agent (/local/v1/files/get).
+  const getFile = vi.fn(() => Promise.resolve(FILE));
   const agent: AgentPort & { setInstance(v: string | null): void; clearReply?: () => Promise<AgentPostResponse> } = {
     instanceId: () => instance,
     setInstance: (v) => {
@@ -81,16 +82,17 @@ function setup(options: { readReplies?: AgentPostResponse[]; instance?: string |
         if (agent.clearReply) return { ...(await agent.clearReply()), instanceId: instance };
         return { ...json(200, { cleared: 1 }), instanceId: instance };
       }
+      if (path === '/local/v1/files/get') return { ...json(200, await getFile()), instanceId: instance };
       const reply = readReplies.shift() ?? binary(new Uint8Array(100).fill(7));
       return { ...reply, instanceId: instance };
     })
   };
-  const issueCredential = vi.fn((accountId: string) => {
+  const issueCredential = vi.fn((accountId: string, options?: { forceRefresh?: boolean }) => {
     void accountId;
+    void options;
     return Promise.resolve(credential());
   });
-  const getFile = vi.fn(() => Promise.resolve(FILE));
-  const coordinator = new ReadCoordinator({ agent, issueCredential, getFile });
+  const coordinator = new ReadCoordinator({ agent, issueCredential });
   const paths = () => calls.map((c) => c.path);
   return { coordinator, agent, issueCredential, getFile, calls, paths };
 }
@@ -107,11 +109,12 @@ describe('ReadCoordinator', () => {
     expect(result.sha256).toBe(createHash('sha256').update(new Uint8Array(100).fill(7)).digest('hex'));
     expect(JSON.stringify(result)).not.toContain(TOKEN);
     expect(Object.keys(result)).not.toContain('bytes');
-    expect(t.paths()).toEqual(['/local/v1/credentials', '/local/v1/reads']);
-    // The token goes to the agent only; the read carries the opaque handle plus the listed metadata.
+    expect(t.paths()).toEqual(['/local/v1/credentials', '/local/v1/files/get', '/local/v1/reads']);
+    // The token goes to the agent only; metadata and the read carry the opaque handle.
     expect(t.calls[0]!.body['accessToken']).toBe(TOKEN);
-    expect(t.calls[1]!.body).toMatchObject({ fileId: 'file1', offset: 0, length: 100, expectedSize: 1000, expectedRevision: 'rev1' });
-    expect(JSON.stringify(t.calls[1]!.body)).not.toContain(TOKEN);
+    expect(t.calls[1]!.body).toMatchObject({ fileId: 'file1' });
+    expect(t.calls[2]!.body).toMatchObject({ fileId: 'file1', offset: 0, length: 100, expectedSize: 1000, expectedRevision: 'rev1' });
+    expect(JSON.stringify(t.calls.slice(1).map((c) => c.body))).not.toContain(TOKEN);
 
     await t.coordinator.verifyRead(request);
     expect(t.issueCredential).toHaveBeenCalledTimes(1); // handle reused
@@ -151,7 +154,7 @@ describe('ReadCoordinator', () => {
       const t = setup();
       t.getFile.mockResolvedValue(file);
       expect(await t.coordinator.verifyRead(request)).toEqual({ ok: false, error: 'unsupported-file' });
-      expect(t.issueCredential).not.toHaveBeenCalled();
+      expect(t.paths()).not.toContain('/local/v1/reads');
     }
   });
 
@@ -159,6 +162,8 @@ describe('ReadCoordinator', () => {
     const t = setup({ readReplies: [json(401, { code: 'credential_rejected' }), json(401, { code: 'credential_rejected' })] });
     expect(await t.coordinator.verifyRead(request)).toEqual({ ok: false, error: 'credential-rejected' });
     expect(t.issueCredential).toHaveBeenCalledTimes(2);
+    // Batch 14: the provider refused the token itself, so the second one must be a refreshed token.
+    expect(t.issueCredential.mock.calls[1]![1]).toEqual({ forceRefresh: true });
     expect(t.paths().filter((p) => p === '/local/v1/reads')).toHaveLength(2);
   });
 
@@ -189,12 +194,13 @@ describe('ReadCoordinator', () => {
     expect(t.paths().filter((p) => p === '/local/v1/credentials')).toHaveLength(1);
   });
 
-  it('maps backend delegation refusals without contacting the agent', async () => {
+  it('maps account-manager refusals without contacting the agent', async () => {
     const cases: [unknown, string][] = [
-      [new ApiError(409, 'content_permission_missing'), 'content-permission-missing'],
-      [new ApiError(409, 'account_needs_reconnect'), 'needs-reconnect'],
-      [new ApiError(404, 'account_not_found'), 'not-found'],
-      [new SessionExpiredError(), 'session-expired']
+      [new AccountError('content-permission-missing'), 'content-permission-missing'],
+      [new AccountError('needs-reconnect'), 'needs-reconnect'],
+      [new AccountError('not-found'), 'not-found'],
+      [new AccountError('rate-limited'), 'rate-limited'],
+      [new AccountError('provider-unavailable'), 'provider-unavailable']
     ];
     for (const [error, code] of cases) {
       const t = setup();
@@ -204,7 +210,7 @@ describe('ReadCoordinator', () => {
     }
   });
 
-  it('reports an unavailable agent without asking the backend for a token', async () => {
+  it('reports an unavailable agent without asking for a token', async () => {
     const t = setup({ instance: null });
     expect(await t.coordinator.verifyRead(request)).toEqual({ ok: false, error: 'agent-unavailable' });
     expect(t.issueCredential).not.toHaveBeenCalled();
@@ -267,7 +273,7 @@ describe('ReadCoordinator', () => {
     };
     const t = setup({ readReplies: [reply] });
     const cache = { ensureSession: vi.fn(() => Promise.resolve(true)), forgetAccount: vi.fn(() => Promise.resolve()), endSession: vi.fn(() => Promise.resolve()) };
-    const coordinator = new ReadCoordinator({ agent: t.agent, issueCredential: t.issueCredential, getFile: t.getFile, cache });
+    const coordinator = new ReadCoordinator({ agent: t.agent, issueCredential: t.issueCredential, cache });
     const result = await coordinator.verifyRead(request);
     expect(cache.ensureSession).toHaveBeenCalledTimes(1);
     expect(result).toMatchObject({ ok: true, cache: 'hit', providerBytesFetched: 0, bytesFromCache: 100, cacheBypassReason: null });
@@ -276,7 +282,7 @@ describe('ReadCoordinator', () => {
   it('purges the cache only on a real session end, and purges accounts on disconnect', async () => {
     const t = setup();
     const cache = { ensureSession: vi.fn(() => Promise.resolve(false)), forgetAccount: vi.fn(() => Promise.resolve()), endSession: vi.fn(() => Promise.resolve()) };
-    const coordinator = new ReadCoordinator({ agent: t.agent, issueCredential: t.issueCredential, getFile: t.getFile, cache });
+    const coordinator = new ReadCoordinator({ agent: t.agent, issueCredential: t.issueCredential, cache });
     await coordinator.reset();
     expect(cache.endSession).not.toHaveBeenCalled();
     await coordinator.reset({ endCache: true });
@@ -296,7 +302,7 @@ describe('ReadCoordinator', () => {
 });
 
 describe('ReadCoordinator: disconnect/logout races (verification checkpoint)', () => {
-  it('a delegation still waiting for the backend when the account is disconnected is never installed', async () => {
+  it('a delegation still waiting for a token when the account is disconnected is never installed', async () => {
     const t = setup();
     let release: (c: ReadCredential) => void = () => undefined;
     t.issueCredential.mockImplementationOnce(() => new Promise<ReadCredential>((r) => (release = r)));
@@ -343,5 +349,51 @@ describe('ReadCoordinator: disconnect/logout races (verification checkpoint)', (
     t.agent.post = original;
     expect(await t.coordinator.verifyRead(request)).toMatchObject({ ok: true });
     expect(t.issueCredential).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('ReadCoordinator: file browser through the agent (Batch 14)', () => {
+  it('lists a folder with the account handle and parses only known fields', async () => {
+    const t = setup();
+    const original = t.agent.post;
+    t.agent.post = vi.fn(async (path: AgentPostPath, body: unknown, timeoutMs?: number) => {
+      if (path === '/local/v1/files/list') {
+        return { ...json(200, { items: [{ ...FILE, accessToken: 'leak?' }], continuation: 'next' }), instanceId: 'inst-1' };
+      }
+      return original(path, body, timeoutMs);
+    });
+    const page = await t.coordinator.listFiles(ACCOUNT, null, null);
+    expect(page.continuation).toBe('next');
+    expect(page.items[0]).toEqual(FILE);
+    expect(JSON.stringify(page)).not.toContain('leak?');
+    const listCall = (t.agent.post as ReturnType<typeof vi.fn>).mock.calls.find((c) => c[0] === '/local/v1/files/list');
+    expect(listCall![1]).toMatchObject({ directory: null, continuation: null, pageSize: 100 });
+    expect(String((listCall![1] as Record<string, unknown>)['handle'])).toMatch(/^hdh_/);
+  });
+
+  it('maps agent listing errors and refreshes once after a rejected token', async () => {
+    const t = setup();
+    const replies = [json(409, { code: 'credential_rejected' }), json(409, { code: 'continuation_expired' })];
+    const original = t.agent.post;
+    t.agent.post = vi.fn(async (path: AgentPostPath, body: unknown, timeoutMs?: number) =>
+      path === '/local/v1/files/list' ? { ...replies.shift()!, instanceId: 'inst-1' } : original(path, body, timeoutMs)
+    );
+    await expect(t.coordinator.listFiles(ACCOUNT, '/photos', 'cursor-1')).rejects.toMatchObject({ code: 'continuation-expired' });
+    expect(t.issueCredential.mock.calls.map((c) => c[1])).toEqual([{}, { forceRefresh: true }]);
+  });
+
+  it('rejects invalid input before any token or agent call', async () => {
+    const t = setup();
+    await expect(t.coordinator.listFiles('nope', null, null)).rejects.toMatchObject({ code: 'invalid-request' });
+    await expect(t.coordinator.listFiles(ACCOUNT, 'bad\u0000dir', null)).rejects.toMatchObject({ code: 'invalid-request' });
+    await expect(t.coordinator.fileMetadata(ACCOUNT, 'https://evil.example')).rejects.toMatchObject({ code: 'invalid-request' });
+    expect(t.issueCredential).not.toHaveBeenCalled();
+    expect(t.agent.post).not.toHaveBeenCalled();
+  });
+
+  it('an account that needs reconnecting surfaces as needs-reconnect', async () => {
+    const t = setup();
+    t.issueCredential.mockRejectedValue(new AccountError('needs-reconnect'));
+    await expect(t.coordinator.listFiles(ACCOUNT, null, null)).rejects.toMatchObject({ code: 'needs-reconnect' });
   });
 });

@@ -1,7 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
-import { SessionExpiredError } from '../auth/auth-manager';
-import { ApiError, BackendUnreachableError, type ReadCredential } from '../auth/backend-api';
+import { AccountError, type ReadCredential } from '../accounts/account-manager';
 import { classifyRenewalFailure, VfsCredentialPump, type PumpPath } from './credential-pump';
 
 const A = '11111111-2222-4333-8444-555555555555';
@@ -35,7 +34,7 @@ function deferred<T>() {
  */
 function scriptedAgent() {
   const polls: { generation: number }[] = [];
-  const queue: { status: number; requests?: string[] }[] = [];
+  const queue: { status: number; requests?: string[]; refresh?: string[] }[] = [];
   let wake: (() => void) | null = null;
   const installs: Record<string, unknown>[] = [];
   const failures: Record<string, unknown>[] = [];
@@ -52,7 +51,8 @@ function scriptedAgent() {
         });
       }
       const next = queue.shift()!;
-      return { status: next.status, body: enc.encode(JSON.stringify({ requests: (next.requests ?? []).map((accountId) => ({ accountId })) })) };
+      const requests = (next.requests ?? []).map((accountId) => ({ accountId, refresh: (next.refresh ?? []).includes(accountId) }));
+      return { status: next.status, body: enc.encode(JSON.stringify({ requests })) };
     }
     if (path === '/local/v1/vfs/mount/credential') {
       installs.push(b);
@@ -66,7 +66,7 @@ function scriptedAgent() {
     polls,
     installs,
     failures,
-    answer: (a: { status: number; requests?: string[] }) => {
+    answer: (a: { status: number; requests?: string[]; refresh?: string[] }) => {
       queue.push(a);
       wake?.();
     },
@@ -131,10 +131,10 @@ describe('VfsCredentialPump', () => {
     expect(agent.failures).toHaveLength(0);
   });
 
-  it('reports backend refusals so waiting reads fail at once, without retrying', async () => {
+  it('reports account refusals so waiting reads fail at once, without retrying', async () => {
     const agent = scriptedAgent();
     const issueCredential = vi.fn(async () => {
-      throw new ApiError(409, 'account_needs_reconnect');
+      throw new AccountError('needs-reconnect');
     });
     const pump = new VfsCredentialPump({ post: agent.post, issueCredential, sleep: async () => undefined });
     void pump.start(9);
@@ -179,12 +179,27 @@ describe('VfsCredentialPump', () => {
     await done;
   });
 
-  it('classifies delegation failures without leaking messages', () => {
-    expect(classifyRenewalFailure(new SessionExpiredError())).toBe('session_expired');
-    expect(classifyRenewalFailure(new BackendUnreachableError(false))).toBe('backend_unavailable');
-    expect(classifyRenewalFailure(new ApiError(409, 'content_permission_missing'))).toBe('content_permission_missing');
-    expect(classifyRenewalFailure(new ApiError(404, 'account_not_found'))).toBe('account_not_found');
-    expect(classifyRenewalFailure(new ApiError(429, 'rate_limited'))).toBe('rate_limited');
+  it('asks the account manager for a refreshed token when the agent says the last one was rejected', async () => {
+    const agent = scriptedAgent();
+    const issueCredential = vi.fn(async (id: string, options?: { forceRefresh?: boolean }) => {
+      void options;
+      return credential(id);
+    });
+    const pump = new VfsCredentialPump({ post: agent.post, issueCredential, sleep: async () => undefined });
+    void pump.start(4);
+    agent.answer({ status: 200, requests: [A, B], refresh: [A] });
+    await vi.waitFor(() => expect(agent.installs).toHaveLength(2));
+    expect(issueCredential.mock.calls.find(([id]) => id === A)?.[1]).toEqual({ forceRefresh: true });
+    expect(issueCredential.mock.calls.find(([id]) => id === B)?.[1]).toEqual({});
+    pump.stop();
+  });
+
+  it('classifies credential failures without leaking messages', () => {
+    expect(classifyRenewalFailure(new AccountError('needs-reconnect'))).toBe('needs_reconnect');
+    expect(classifyRenewalFailure(new AccountError('content-permission-missing'))).toBe('content_permission_missing');
+    expect(classifyRenewalFailure(new AccountError('not-found'))).toBe('account_not_found');
+    expect(classifyRenewalFailure(new AccountError('rate-limited'))).toBe('rate_limited');
+    expect(classifyRenewalFailure(new AccountError('provider-unavailable'))).toBe('backend_unavailable');
     expect(classifyRenewalFailure(new Error('boom'))).toBe('backend_unavailable');
     expect(dec.decode(enc.encode('ok'))).toBe('ok');
   });

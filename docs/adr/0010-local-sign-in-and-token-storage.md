@@ -1,6 +1,8 @@
 # ADR 0010: Connecting Google Drive and Dropbox from the app (model C)
 
-- **Status:** **proposed** (Batch 13, 2026-12-01). Design only: nothing is implemented.
+- **Status:** accepted (Batch 13, approved 2026-12-01); **implemented in Batch 14** (branch
+  `batch-14-signin`), unit-tested with fakes. **Live sign-in is not verified yet**: see the manual
+  checklist in [sign-in.md](../sign-in.md).
 - **Depends on:** [ADR 0009](0009-release-model-c-local-only.md)
 - **Will supersede for the released app:** [ADR 0002](0002-provider-access-token-delegation.md)
   (backend delegation) and the backend part of
@@ -173,6 +175,30 @@ Nothing else secret ships. The `.env` / dev-env secrets of the self-hosted backe
   old installs stop connecting. ADR 0012 (minimum supported version) is how users are told.
 - **Policy:** Dropbox says "Use a single app key for each distinct app" (D4). Forks should use
   their own keys; CONTRIBUTING will say so.
+
+## Implementation notes (Batch 14)
+
+- Code: `desktop/src/main/accounts/`.
+  - `oauth-config`: build-time public ids, no secret.
+  - `oauth-loopback`: one-shot 127.0.0.1 listener; any port for Google, fixed ports for Dropbox
+    (default 53682–53684).
+  - `oauth-client`: exchange, refresh, identity, Dropbox revoke.
+  - `account-store`: DPAPI-wrapped refresh tokens.
+  - `account-manager`: the flow, the in-memory access tokens and the refresh logic.
+  - `profile`: local profile id.
+- **Google identity** comes from the ID token returned by the token endpoint. Its issuer, audience,
+  expiry and nonce are checked; the signature is not, as OpenID Connect Core §3.1.3.7 allows for a
+  token received directly from the token endpoint over TLS. It identifies the account only and is
+  never used as an authorization.
+- **Refresh after a rejection:** when the provider rejects a token, the agent's renewal request now
+  carries `refresh: true`, so the app refreshes instead of handing back the same token.
+- **Disconnect** always deletes the account's cached chunks (owner decision 4a). It still tears down
+  the whole drive, as since Batch 8.
+- **Metadata:** the agent lists folders and reads file details from the providers itself
+  (`ProviderMetadata`, ported from the backend). App mounts are *direct* mounts carrying the account
+  list. The backend-grant mount remains only for the unsupported backend and the fixture checks.
+- **Not built in Batch 14:** "Remove all accounts from this PC" and uninstall cleanup (Batches 15
+  and 17).
 
 ## Consequences
 

@@ -1,11 +1,11 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
-import { CACHE_READY, createMockApi, ONBOARDED_USER, status } from '../../../test/mock-api';
+import { CACHE_READY, createMockApi } from '../../../test/mock-api';
 import { App } from './App';
 
 async function open(section: 'Performance' | 'Settings', setup?: (mock: ReturnType<typeof createMockApi>) => void) {
-  const mock = createMockApi(status('signed-in', { user: ONBOARDED_USER }));
+  const mock = createMockApi();
   setup?.(mock);
   render(<App api={mock.api} />);
   await userEvent.click(await screen.findByRole('button', { name: section }));

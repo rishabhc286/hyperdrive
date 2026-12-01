@@ -13,18 +13,19 @@ access **before** the installer, so the order below changed.
 | 1. Vertical slice (sign-in, Drive + Dropbox, mount, browse, ranged reads, cache), self-hosted architecture | Done, verified live (Batches 1–10.7) |
 | 2. Security hardening | Done: **Batch 11** ([threat-model.md](threat-model.md), [../SECURITY.md](../SECURITY.md)) |
 | 3. CI/CD | Done: **Batch 12**, merged 2026-11-29 (PR #1, `34c47b3`…`21d5142`). See [ci.md](ci.md) |
-| Batch 13: release model C, design and docs (no product code) | **In review**: ADRs 0009–0012, [batch-13-findings.md](batch-13-findings.md), [website-and-approvals.md](website-and-approvals.md), [write-support.md](write-support.md). Done when the owner approves the ADRs and this roadmap. |
+| Batch 13: release model C, design and docs (no product code) | Done, approved and merged 2026-12-01 (PRs #11, #13): ADRs 0009–0012, [batch-13-findings.md](batch-13-findings.md), [website-and-approvals.md](website-and-approvals.md), [write-support.md](write-support.md) |
+| **Batch 14: app sign-in integration (model C)** | **In review** (branch `batch-14-signin`): Google Drive and Dropbox connected from the app (PKCE S256, per-attempt state, loopback), DPAPI refresh tokens, refresh/reconnect, Disconnect, Dropbox revoke; the agent lists folders straight from the providers (folded in from the old "provider access" batch, owner choice 1a); HyperDrive sign-in and backend use removed from the app. Live sign-in: manual checklist in [sign-in.md](sign-in.md) |
 
-## Proposed batches (all **PROPOSED**, none approved; estimates are guesses, not measurements)
+## Next batches (all **PROPOSED** until approved; numbering from the owner's Batch 14 prompt, 2026-12-01)
 
 | Batch | Scope | Depends on |
 | --- | --- | --- |
-| **14. Provider access in the agent** | Port Google Drive and Dropbox listing/metadata from the backend (`GoogleDriveBrowser`, `DropboxBrowser`) into the agent; the agent serves the VFS from the provider directly (no `hdm_` metadata grants); tests with fake provider endpoints; backend untouched | ADR 0009 approved |
-| **15. App integration: loopback sign-in and local tokens** | Connect Google Drive / Dropbox from the desktop with PKCE S256 + per-attempt `state` + **loopback** redirect (custom `hyperdrive://` links dropped: Google no longer supports them, see ADR 0010); DPAPI token store; refresh in the main process feeding the existing credential pump; Disconnect / Dropbox revoke / Remove all accounts; local profile id; remove HyperDrive sign-in, onboarding and backend health from the released app; live round with a Google test user and a Dropbox development app | 14, ADR 0010 approved |
-| **16. Cache and update settings** | Cache folder (default `%LOCALAPPDATA%`, migration from Roaming), low-disk reserve, owner's size values; update check with `version.json` from GitHub Releases ([ADR 0012](adr/0012-update-check.md)); Settings → About | 15, ADRs 0011–0012 approved |
-| **17. Windows installer** | The earlier installer plan without the backend URL setting: packaging, bundled Java runtime, bundled WinFsp MSI, Electron fuses (SEC-L4), lifecycle (upgrade keeps data, uninstall asks about local data incl. cache + key + tokens), tray, auto-start off by default, logs, unsigned release notes, `version.json` in `release.yml`, silent install/uninstall test on CI | 16 |
-| **18. Website and legal pages** | Static site content: home, download, privacy, terms, support/FAQ, optional donate, Google test-user request ([website-and-approvals.md](website-and-approvals.md)). Hosting and domain only after the owner decides and buys | Owner: domain decision |
-| **19. First public release (v0.1.0)** | Dropbox public (development status, apply for production before/at 50 users); Google Drive invite-only in Testing; manual release by the owner | 17, 18 |
+| **15. Cache controls** | Cache folder (default `%LOCALAPPDATA%`, migration from Roaming), low-disk reserve, owner's size values (5 GiB / 256 MiB / 1 TiB + Off), "Remove all accounts from this PC" ([ADR 0011](adr/0011-local-cache-model-c.md)) | 14 |
+| **16. Reliability testing** | Real-WinFsp checks of the direct (model C) mount, network loss, agent restart, token expiry/refresh under load, long runs | 14 |
+| **17. Windows installer** | Packaging, bundled Java runtime, bundled WinFsp MSI (licence to check), Electron fuses (SEC-L4), lifecycle (upgrade keeps data, uninstall asks about local data incl. cache, key and tokens), tray, auto-start off by default, logs, unsigned release notes, silent install/uninstall test on CI | 15, 16 |
+| **18. Update check** | `version.json` from GitHub Releases, warn-only below the minimum version ([ADR 0012](adr/0012-update-check.md)); Settings → About | 17 |
+| **19. Website and legal pages** | Static site content: home, download, privacy, terms, support/FAQ, optional donate, Google test-user request ([website-and-approvals.md](website-and-approvals.md)). Hosting and domain only after the owner decides and buys | Owner: domain decision |
+| First public release (v0.1.0) | Dropbox public (development status, apply for production before/at 50 users); Google Drive invite-only in Testing; manual release by the owner | 17–19 |
 | Later | Dropbox production approval (owner), Google verification + possible security assessment (owner), code-signing certificate, write support ([write-support.md](write-support.md)), auto-update | Owner decisions |
 
 **Removed:** there is no hosted-gateway / hosted-backend batch, and the installer's "backend URL"

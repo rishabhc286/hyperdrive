@@ -31,7 +31,7 @@ export const READ_ISSUE_MESSAGES: Record<VirtualDriveReadIssue, string> = {
   'reconnect-needed': 'A cloud account needs to be connected again before its files can be read. Reconnect it under Accounts.',
   'content-permission-missing': 'HyperDrive isn’t allowed to read file contents for an account. Reconnect it to allow reads.',
   'session-expired': 'Your HyperDrive session ended, so files can’t be read. Sign in again.',
-  network: 'A file couldn’t be read because the cloud service or the HyperDrive server wasn’t reachable.',
+  network: 'A file couldn’t be read because the cloud service wasn’t reachable.',
   timeout: 'Reading a file took too long and was stopped.',
   'rate-limited': 'The cloud service is limiting requests. Try again shortly.',
   'file-changed': 'A file changed in the cloud while it was open. Close it and open it again.',

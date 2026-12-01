@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_CACHE_BUDGET } from '../../shared/cache';
 import { AgentUnavailableError, type AgentPostPath, type AgentPostResponse } from '../agent/agent-manager';
-import type { SafeStorageLike } from '../auth/token-store';
+import type { SafeStorageLike } from '../accounts/account-store';
 import { CacheCoordinator, endsCacheSession, type CacheAgentPort, type CacheKeys } from './cache-coordinator';
 import { CacheKeyStore } from './cache-key-store';
 import { CacheSettings } from './cache-settings';

@@ -1,4 +1,4 @@
-import type { HyperdriveApi } from '../../shared/backend-health';
+import type { HyperdriveApi } from '../../shared/api';
 
 declare global {
   interface Window {

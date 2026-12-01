@@ -41,7 +41,7 @@ export function useConnectedAccounts(storage: StorageApi) {
 }
 
 /**
- * Which providers this HyperDrive server can connect. Unknown (null) until loaded or if the call
+ * Which providers this build of HyperDrive can connect. Unknown (null) until loaded or if the call
  * fails; the UI then still offers the action and reports the backend's answer.
  */
 export function useProviderAvailability(storage: StorageApi): ReadonlyMap<StorageProvider, boolean> | null {

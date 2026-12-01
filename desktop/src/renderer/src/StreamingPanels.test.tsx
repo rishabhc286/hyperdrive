@@ -1,14 +1,14 @@
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
-import { createMockApi, ONBOARDED_USER, status } from '../../../test/mock-api';
+import { createMockApi } from '../../../test/mock-api';
 import { DEFAULT_STREAMING_SETTINGS } from '../../shared/streaming';
 import { App } from './App';
 
 const MIB = 1024 * 1024;
 
 async function open(section: 'Performance' | 'Settings') {
-  const mock = createMockApi(status('signed-in', { user: ONBOARDED_USER }));
+  const mock = createMockApi();
   render(<App api={mock.api} />);
   await userEvent.click(await screen.findByRole('button', { name: section }));
   return mock;

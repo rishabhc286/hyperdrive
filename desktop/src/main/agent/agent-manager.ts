@@ -42,8 +42,11 @@ export type AgentPostPath =
   | '/local/v1/cache/clear'
   // Batch 8: virtual-drive mount capability (administration; launch secret)
   | '/local/v1/vfs/mount'
-  | '/local/v1/vfs/mount/grant'
   | '/local/v1/vfs/mount/revoke'
+  // Batch 14 (model C): direct mount account updates, and the app's file browser
+  | '/local/v1/vfs/mount/accounts'
+  | '/local/v1/files/list'
+  | '/local/v1/files/get'
   // Batch 9: credential renewal for mounted reads (administration; launch secret)
   | '/local/v1/vfs/credential-requests'
   | '/local/v1/vfs/mount/credential'
