@@ -60,9 +60,12 @@ const rendererOrigin: RendererOrigin = {
   rendererFileUrl: pathToFileURL(rendererPath).href
 };
 
-// Batch 14 (model C): public OAuth client ids from build-time configuration; no backend, no secret.
+// Batch 14 (model C): OAuth client ids from build-time configuration; no backend. Google's Desktop
+// client secret is also built in (Google requires it; installed-app secrets aren't confidential).
 const oauthConfig = resolveOAuthConfig({
   MAIN_VITE_HYPERDRIVE_GOOGLE_CLIENT_ID: import.meta.env.MAIN_VITE_HYPERDRIVE_GOOGLE_CLIENT_ID,
+  // Google requires the Desktop client's secret (not confidential for installed apps; owner decision A).
+  MAIN_VITE_HYPERDRIVE_GOOGLE_CLIENT_SECRET: import.meta.env.MAIN_VITE_HYPERDRIVE_GOOGLE_CLIENT_SECRET,
   MAIN_VITE_HYPERDRIVE_DROPBOX_APP_KEY: import.meta.env.MAIN_VITE_HYPERDRIVE_DROPBOX_APP_KEY,
   MAIN_VITE_HYPERDRIVE_DROPBOX_REDIRECT_PORTS: import.meta.env.MAIN_VITE_HYPERDRIVE_DROPBOX_REDIRECT_PORTS,
   MAIN_VITE_HYPERDRIVE_DROPBOX_REDIRECT_HOST: import.meta.env.MAIN_VITE_HYPERDRIVE_DROPBOX_REDIRECT_HOST

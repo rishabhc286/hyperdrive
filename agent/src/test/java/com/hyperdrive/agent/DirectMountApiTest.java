@@ -55,6 +55,8 @@ class DirectMountApiTest {
         providers = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         providers.createContext("/drive/v3/files", this::googleList);
         providers.createContext("/2/files/list_folder", this::dropboxList);
+        providers.createContext("/2/files/get_metadata", this::dropboxMetadata);
+        providers.createContext("/2/files/download", this::dropboxDownload);
         providers.start();
         URI base = URI.create("http://127.0.0.1:" + providers.getAddress().getPort());
         agent = new AgentHarness(Duration.ofSeconds(5), new ProviderEndpoints(base.resolve("/drive/v3"), base.resolve("/2")),
@@ -78,7 +80,12 @@ class DirectMountApiTest {
             return;
         }
         if (ex.getRequestURI().getRawPath().equals("/drive/v3/files/b1")) {
-            reply(ex, 200, "{\"id\":\"b1\",\"name\":\"one.bin\",\"mimeType\":\"application/octet-stream\",\"size\":\"7\"}");
+            if (String.valueOf(ex.getRequestURI().getRawQuery()).contains("alt=media")) {
+                range(ex, GOOGLE_BYTES, Map.of());
+                return;
+            }
+            reply(ex, 200, "{\"id\":\"b1\",\"name\":\"one.bin\",\"mimeType\":\"application/octet-stream\",\"size\":\"7\","
+                    + "\"capabilities\":{\"canDownload\":true}}");
             return;
         }
         reply(ex, 200, """
@@ -91,6 +98,37 @@ class DirectMountApiTest {
         authSeen.add(ex.getRequestHeaders().getFirst("Authorization"));
         reply(ex, 200, "{\"entries\":[{\".tag\":\"file\",\"id\":\"id:A1\",\"name\":\"a.txt\",\"size\":1,\"rev\":\"0123456789a\"}],"
                 + "\"cursor\":\"c\",\"has_more\":false}");
+    }
+
+    static final byte[] GOOGLE_BYTES = "google!".getBytes(StandardCharsets.US_ASCII); // 7 bytes
+    static final byte[] DROPBOX_BYTES = "dropbox file content".getBytes(StandardCharsets.US_ASCII);
+    static final String DROPBOX_REV = "0123456789a";
+
+    private void dropboxMetadata(HttpExchange ex) throws IOException {
+        authSeen.add(ex.getRequestHeaders().getFirst("Authorization"));
+        reply(ex, 200, "{\".tag\":\"file\",\"id\":\"id:A1\",\"name\":\"a.txt\",\"size\":" + DROPBOX_BYTES.length
+                + ",\"rev\":\"" + DROPBOX_REV + "\",\"is_downloadable\":true}");
+    }
+
+    private void dropboxDownload(HttpExchange ex) throws IOException {
+        authSeen.add(ex.getRequestHeaders().getFirst("Authorization"));
+        range(ex, DROPBOX_BYTES, Map.of("Dropbox-API-Result", "{\"rev\":\"" + DROPBOX_REV + "\",\"size\":" + DROPBOX_BYTES.length
+                + ",\"id\":\"id:A1\",\"name\":\"a.txt\"}"));
+    }
+
+    /** Answers a "bytes=a-b" Range request with 206 and Content-Range, like the real providers. */
+    private static void range(HttpExchange ex, byte[] content, Map<String, String> extra) throws IOException {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("^bytes=(\\d+)-(\\d+)$")
+                .matcher(String.valueOf(ex.getRequestHeaders().getFirst("Range")));
+        int start = m.matches() ? Integer.parseInt(m.group(1)) : 0;
+        int end = m.matches() ? Math.min(Integer.parseInt(m.group(2)), content.length - 1) : content.length - 1;
+        byte[] slice = java.util.Arrays.copyOfRange(content, start, end + 1);
+        extra.forEach((k, v) -> ex.getResponseHeaders().add(k, v));
+        ex.getResponseHeaders().add("Content-Type", "application/octet-stream");
+        ex.getResponseHeaders().add("Content-Range", "bytes " + start + "-" + end + "/" + content.length);
+        ex.sendResponseHeaders(206, slice.length);
+        ex.getResponseBody().write(slice);
+        ex.close();
     }
 
     private static void reply(HttpExchange ex, int status, String body) throws IOException {
@@ -190,6 +228,37 @@ class DirectMountApiTest {
         HttpResponse<byte[]> unknown = vfs("/local/v1/vfs/list", Map.of("accountId", UUID.randomUUID().toString()), cap);
         assertThat(unknown.statusCode()).isEqualTo(404);
         assertThat(json(unknown).get("code").asString()).isEqualTo("account_not_found");
+    }
+
+    /**
+     * Batch 14 live defect (2026-12-01): opening any file through a direct mount failed with a
+     * NullPointerException (the read path checked a backend grant expiry that direct mounts don't
+     * have). Opening and reading must work for both providers, byte-exact.
+     */
+    @Test
+    void directMountOpensAndReadsFilesFromBothProviders() throws Exception {
+        JsonNode m = mountDirect();
+        String cap = m.get("capability").asString();
+        long generation = m.get("generation").asLong();
+
+        record Case(UUID account, String fileId, byte[] bytes) {
+        }
+        for (Case c : List.of(new Case(google, "b1", GOOGLE_BYTES), new Case(box, "id:A1", DROPBOX_BYTES))) {
+            CompletableFuture<List<String>> pump = pumpOnce(generation);
+            HttpResponse<byte[]> opened = vfs("/local/v1/vfs/open",
+                    Map.of("accountId", c.account().toString(), "fileId", c.fileId(), "expectedSize", c.bytes().length), cap);
+            assertThat(opened.statusCode()).as(new String(opened.body())).isEqualTo(201);
+            pump.get(10, TimeUnit.SECONDS);
+            String handle = json(opened).get("handle").asString();
+
+            HttpResponse<byte[]> read = vfs("/local/v1/vfs/read", Map.of("handle", handle, "offset", 0, "length", c.bytes().length), cap);
+            assertThat(read.statusCode()).as(new String(read.body())).isEqualTo(200);
+            assertThat(read.body()).isEqualTo(c.bytes());
+            HttpResponse<byte[]> tail = vfs("/local/v1/vfs/read", Map.of("handle", handle, "offset", 2, "length", 3), cap);
+            assertThat(tail.body()).isEqualTo(java.util.Arrays.copyOfRange(c.bytes(), 2, 5));
+            assertThat(vfs("/local/v1/vfs/close", Map.of("handle", handle), cap).statusCode()).isIn(200, 204);
+        }
+        assertThat(authSeen).containsOnly("Bearer " + GOOGLE_TOKEN, "Bearer " + DROPBOX_TOKEN);
     }
 
     @Test

@@ -1,8 +1,10 @@
 # ADR 0010: Connecting Google Drive and Dropbox from the app (model C)
 
-- **Status:** accepted (Batch 13, approved 2026-12-01); **implemented in Batch 14** (branch
-  PR #14, merged 2026-12-01), unit-tested with fakes. **Live sign-in is not verified yet**: see the manual
-  checklist in [sign-in.md](../sign-in.md).
+- **Status:** accepted (Batch 13, approved 2026-12-01); **implemented in Batch 14** (PR #14, merged
+  2026-12-01), unit-tested with fakes. **First live run 2026-12-01 (owner-reported):** Google needed the
+  Desktop client secret (now built in, owner decision A); after that and a direct-mount fix, Google
+  Drive and Dropbox connected and files opened from the drive. Remaining checklist items:
+  [sign-in.md](../sign-in.md#live-results).
 - **Depends on:** [ADR 0009](0009-release-model-c-local-only.md)
 - **Will supersede for the released app:** [ADR 0002](0002-provider-access-token-delegation.md)
   (backend delegation) and the backend part of
@@ -78,9 +80,9 @@ the same way for both. The roadmap item "loopback/custom-link sign-in" therefore
 5. On the callback the main process checks that `state` matches **exactly** (constant-time). It
    rejects a missing, wrong or repeated state, and any `error=` response. It then exchanges the
    code with the verifier:
-   - **Google:** sends the client id; whether to also send the bundled non-confidential secret
-     is decided in the build batch, after testing what Google's token endpoint requires
-     (**UNVERIFIED**).
+   - **Google:** sends the client id **and the Desktop client's bundled, non-confidential secret**.
+     Tested live on 2026-12-01: without it, Google's token endpoint answers "client_secret is
+     missing". Owner decision the same day (option A): ship it. PKCE is kept.
    - **Dropbox:** sends the client id only.
 6. The browser tab gets a static "You can close this tab" page. It shows no codes, tokens or
    emails.
@@ -150,7 +152,7 @@ There is no HyperDrive sign-in, so "logout" becomes **Remove all accounts from t
 | Item | Secret? | Notes |
 | --- | --- | --- |
 | Google OAuth **client id** (Desktop app type) | No | Public by design |
-| Google **client secret** of that Desktop client | **Not confidential** per G1/G2 | Bundled only if the token endpoint requires it (to be tested). Never used for anything else |
+| Google **client secret** of that Desktop client | **Not confidential** per G1/G2 | **Bundled** (build-time `MAIN_VITE_HYPERDRIVE_GOOGLE_CLIENT_SECRET`): Google's token endpoint requires it (live, 2026-12-01; owner decision A). Sent only in the body of Google token requests (code exchange, refresh); never in a URL, log, error or the renderer. Anyone with the app can extract it; what it allows alone is presenting a consent screen as this client, and the user must still approve |
 | Dropbox **app key** | No | No app secret is bundled (PKCE, public client) |
 | API endpoints, scopes | No | Fixed in code |
 
@@ -179,7 +181,8 @@ Nothing else secret ships. The `.env` / dev-env secrets of the self-hosted backe
 ## Implementation notes (Batch 14)
 
 - Code: `desktop/src/main/accounts/`.
-  - `oauth-config`: build-time public ids, no secret.
+  - `oauth-config`: build-time ids; Google's Desktop client secret (required by Google, owner
+    decision A of 2026-12-01; not confidential); none for Dropbox.
   - `oauth-loopback`: one-shot 127.0.0.1 listener; any port for Google, fixed ports for Dropbox
     (default 53682–53684).
   - `oauth-client`: exchange, refresh, identity, Dropbox revoke.

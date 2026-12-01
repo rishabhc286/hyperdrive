@@ -59,25 +59,35 @@ const GOOGLE_SUB = /^[A-Za-z0-9_-]{1,255}$/;
 const GOOGLE_ISSUERS = new Set(['https://accounts.google.com', 'accounts.google.com']);
 export const DROPBOX_API = 'https://api.dropboxapi.com/2';
 
+/** Google's installed-app secret goes only into the token request body (never a URL, log or error). */
+function withSecret(config: ProviderOAuthConfig, form: Record<string, string>): Record<string, string> {
+  return config.clientSecret ? { ...form, client_secret: config.clientSecret } : form;
+}
+
 export class OAuthClient {
   constructor(
     private readonly fetch: FetchLike,
     private readonly now: () => number = Date.now
   ) {}
 
-  /** authorization_code grant with the PKCE verifier; no client secret. */
+  /** authorization_code grant with the PKCE verifier (plus Google's installed-app secret, if configured). */
   exchangeCode(config: ProviderOAuthConfig, code: string, verifier: string, redirectUri: string, signal?: AbortSignal): Promise<TokenSet> {
     return this.token(
       config,
-      { grant_type: 'authorization_code', code, client_id: config.clientId, redirect_uri: redirectUri, code_verifier: verifier },
+      withSecret(config, { grant_type: 'authorization_code', code, client_id: config.clientId, redirect_uri: redirectUri, code_verifier: verifier }),
       true,
       signal
     );
   }
 
-  /** refresh_token grant (public client, no secret). `invalid_grant` = the grant is gone: reconnect. */
+  /** refresh_token grant (same client authentication). `invalid_grant` = the grant is gone: reconnect. */
   refresh(config: ProviderOAuthConfig, refreshToken: string, signal?: AbortSignal): Promise<TokenSet> {
-    return this.token(config, { grant_type: 'refresh_token', refresh_token: refreshToken, client_id: config.clientId }, false, signal);
+    return this.token(
+      config,
+      withSecret(config, { grant_type: 'refresh_token', refresh_token: refreshToken, client_id: config.clientId }),
+      false,
+      signal
+    );
   }
 
   /** Who the tokens belong to. Google: the ID token from the token endpoint; Dropbox: users/get_current_account. */

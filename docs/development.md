@@ -19,7 +19,7 @@ See the [README](../README.md) for setup and run commands. This page covers deta
 | `GOOGLE_DRIVE_CLIENT_ID`, `GOOGLE_DRIVE_CLIENT_SECRET` | Backend (auth) | Process environment | Fall back to `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` |
 | `DROPBOX_APP_KEY`, `DROPBOX_APP_SECRET` | Backend (auth) | Process environment | empty = Dropbox disabled; only one set = startup fails |
 | `HYPERDRIVE_BACKEND_URL` | Not used since Batch 14 (the app has no backend; see [sign-in.md](sign-in.md)) | — | — |
-| `MAIN_VITE_HYPERDRIVE_GOOGLE_CLIENT_ID`, `MAIN_VITE_HYPERDRIVE_DROPBOX_APP_KEY` | Desktop main process, **build time** | Environment or untracked `desktop/.env.local` (`desktop/.env.example`) | unset = provider unavailable |
+| `MAIN_VITE_HYPERDRIVE_GOOGLE_CLIENT_ID`, `MAIN_VITE_HYPERDRIVE_GOOGLE_CLIENT_SECRET` (Google requires it; not confidential for installed apps), `MAIN_VITE_HYPERDRIVE_DROPBOX_APP_KEY` | Desktop main process, **build time** | Environment or untracked `desktop/.env.local` (`desktop/.env.example`) | unset = provider unavailable |
 | `HYPERDRIVE_AGENT_JAVA` | Desktop main process | Process environment | unset → `JAVA_HOME\bin\java.exe` → `java` on PATH |
 | `HYPERDRIVE_AGENT_JAR` | Desktop main process | Process environment | `<repo>\agent\target\hyperdrive-agent.jar` (development only) |
 | `HYPERDRIVE_AGENT_LOG_LEVEL` | Desktop main process (passed to the agent) | Process environment | `INFO` |

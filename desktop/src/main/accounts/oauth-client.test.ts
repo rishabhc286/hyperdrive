@@ -2,6 +2,9 @@
 import { describe, expect, it } from 'vitest';
 import { OAuthClient, OAuthError, type FetchLike, type TokenSet } from './oauth-client';
 import { resolveOAuthConfig } from './oauth-config';
+import { authorizeUrl } from './account-manager';
+
+const GOOGLE_DRIVE_SCOPE_TEXT = 'openid https://www.googleapis.com/auth/drive.readonly';
 
 const GOOGLE_ID = '123456789012-abcdefghijklmnopqrstuvwxyz012345.apps.googleusercontent.com';
 const config = resolveOAuthConfig({
@@ -107,6 +110,48 @@ describe('OAuthClient token calls', () => {
       throw new Error(`connect ECONNREFUSED ${REFRESH}`);
     });
     await expect(down.client.refresh(google, REFRESH)).rejects.toMatchObject({ code: 'provider_unavailable', message: 'provider_unavailable' });
+  });
+});
+
+describe("OAuthClient with Google's Desktop client secret (owner decision A, 2026-12-01)", () => {
+  const SECRET = 'GOCSPX-fake-0123456789abcdefghij';
+  const googleWithSecret = resolveOAuthConfig({
+    MAIN_VITE_HYPERDRIVE_GOOGLE_CLIENT_ID: GOOGLE_ID,
+    MAIN_VITE_HYPERDRIVE_GOOGLE_CLIENT_SECRET: SECRET
+  }).GOOGLE_DRIVE!;
+
+  it('sends the secret in the body of the code exchange and of every refresh, never in a URL', async () => {
+    const { client, seen } = fake([
+      { status: 200, body: { access_token: ACCESS, expires_in: 3599, refresh_token: REFRESH, scope: GOOGLE_DRIVE_SCOPE_TEXT, id_token: 'a.b.c' } },
+      { status: 200, body: { access_token: ACCESS, expires_in: 3599 } }
+    ]);
+    await client.exchangeCode(googleWithSecret, 'auth-code-1', 'verifier-xyz', 'http://127.0.0.1:5555/callback');
+    await client.refresh(googleWithSecret, REFRESH);
+    expect(Object.fromEntries(new URLSearchParams(seen[0]!.body))).toEqual({
+      grant_type: 'authorization_code',
+      code: 'auth-code-1',
+      client_id: GOOGLE_ID,
+      client_secret: SECRET,
+      redirect_uri: 'http://127.0.0.1:5555/callback',
+      code_verifier: 'verifier-xyz' // PKCE stays on
+    });
+    expect(new URLSearchParams(seen[1]!.body).get('client_secret')).toBe(SECRET);
+    for (const s of seen) {
+      expect(s.url).toBe('https://oauth2.googleapis.com/token');
+      expect(s.url).not.toContain(SECRET);
+      expect(JSON.stringify(s.headers)).not.toContain(SECRET);
+    }
+  });
+
+  it('never puts the secret into the consent URL or into errors', async () => {
+    const url = authorizeUrl(googleWithSecret, 'http://127.0.0.1:5555/callback', 'state-1', 'challenge-1', 'nonce-1');
+    expect(url).not.toContain(SECRET);
+    expect(url).not.toContain('client_secret');
+    const refused = fake([{ status: 400, body: { error: 'invalid_grant', error_description: `bad client ${SECRET}` } }]);
+    const error = await refused.client.refresh(googleWithSecret, REFRESH).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(OAuthError);
+    expect(String((error as Error).message)).not.toContain(SECRET);
+    expect(JSON.stringify(error)).not.toContain(SECRET);
   });
 });
 
