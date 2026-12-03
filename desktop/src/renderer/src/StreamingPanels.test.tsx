@@ -7,16 +7,18 @@ import { App } from './App';
 
 const MIB = 1024 * 1024;
 
-async function open(section: 'Performance' | 'Settings') {
+/** Batch UI-1: streaming settings and counters live under Settings → Advanced. */
+async function openAdvanced() {
   const mock = createMockApi();
   render(<App api={mock.api} />);
-  await userEvent.click(await screen.findByRole('button', { name: section }));
+  await userEvent.click(await screen.findByRole('button', { name: 'Settings' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Advanced (for troubleshooting)' }));
   return mock;
 }
 
 describe('Streaming settings and counters (Batch 10.5)', () => {
   it('saves validated limits and has an off switch', async () => {
-    const mock = await open('Settings');
+    const mock = await openAdvanced();
     const card = await screen.findByRole('article', { name: 'Streaming' });
     const save = within(card).getByRole('button', { name: 'Save streaming settings' });
     expect(save).toBeDisabled();
@@ -35,7 +37,7 @@ describe('Streaming settings and counters (Batch 10.5)', () => {
   });
 
   it('shows honest buffer counters on Performance', async () => {
-    await open('Performance');
+    await openAdvanced();
     const card = await screen.findByRole('article', { name: 'Streaming buffer' });
     for (const label of ['Answered from memory', 'Fetched ahead', 'Fetched ahead but not used', 'Memory in use now']) {
       expect(card).toHaveTextContent(label);

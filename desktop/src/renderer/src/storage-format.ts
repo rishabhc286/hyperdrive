@@ -89,19 +89,19 @@ export function accountTitle(account: ConnectedAccount): string {
 export function storageErrorMessage(error: StorageError): string {
   switch (error) {
     case 'session-expired':
-      return 'Your HyperDrive session has expired. Sign in again.';
+      return 'HyperDrive lost access to this account. Reconnect it on the Accounts screen.';
     case 'backend-unreachable':
-      return 'The HyperDrive backend could not be reached. Check that it is running and try again.';
+      return 'HyperDrive couldn’t finish this request. Try again; if it keeps happening, restart HyperDrive.';
     case 'not-found':
       return 'This item no longer exists or is not accessible.';
     case 'needs-reconnect':
-      return 'This storage account needs to be connected again.';
+      return 'This account needs to be connected again. Reconnect it on the Accounts screen.';
     case 'rate-limited':
-      return 'The storage provider is limiting requests right now. Wait a moment and try again.';
+      return 'The cloud service is busy and asked HyperDrive to slow down. Wait a moment and try again.';
     case 'provider-unavailable':
-      return 'The storage provider could not be reached or returned an unexpected response. Try again.';
+      return 'The cloud service didn’t respond as expected. Check your internet connection and try again.';
     case 'permission-denied':
-      return 'The storage provider denied access to this item.';
+      return 'The cloud service didn’t allow access to this item.';
     case 'invalid-request':
       return 'HyperDrive sent a request that wasn’t accepted. Refresh and try again.';
     case 'not-configured':
@@ -143,7 +143,7 @@ export function connectionFailureMessage(provider: StorageProvider, errorCode: s
     case 'browser_failed':
       return 'HyperDrive couldn’t open your web browser. Check your default browser and try again.';
     case 'client_secret_required':
-      return `${name} refused this build’s sign-in setup (it asks for a client secret). This needs a fix in HyperDrive; nothing was connected.`;
+      return `${name} refused this copy of HyperDrive’s sign-in setup, so nothing was connected. This needs a fix in HyperDrive itself.`;
     case 'provider_error':
       return `${name} reported an error during sign-in, so nothing was connected. Try again.`;
     default:

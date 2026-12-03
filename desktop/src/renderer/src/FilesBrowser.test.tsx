@@ -72,7 +72,7 @@ describe('Files: All storage', () => {
     expect(screen.getByRole('table')).toHaveTextContent('TXT file');
   });
 
-  it('renders both providers in the same table with honest cache and missing-metadata cells', async () => {
+  it('renders both providers in the same table with honest missing-metadata cells and no cache guess', async () => {
     await openFiles((m) =>
       m.storage.listFiles.mockImplementation(({ accountId }) =>
         Promise.resolve(
@@ -91,7 +91,9 @@ describe('Files: All storage', () => {
     let rows = within(await screen.findByRole('table')).getAllByRole('row');
     expect(rows[1]).toHaveTextContent('Folder');
     expect(rows[2]).toHaveTextContent('1.5 KB');
-    expect(rows[2]).toHaveTextContent('Not cached');
+    // The list can't know what is cached, so there is no Cache column (it used to say “Not cached” for everything).
+    expect(screen.queryByRole('columnheader', { name: 'Cache' })).not.toBeInTheDocument();
+    expect(rows[2]).not.toHaveTextContent('Not cached');
 
     await userEvent.selectOptions(screen.getByLabelText('Location'), BOX.id);
     await screen.findByText('Photos');
@@ -101,7 +103,8 @@ describe('Files: All storage', () => {
     expect(rows[3]).toHaveTextContent('Cloud document');
     expect(rows[4]).toHaveTextContent('Link');
     expect(document.body.textContent).not.toMatch(/Mounted|H:\\|cached on this PC:/);
-    expect(screen.getByText(/virtual drive is not implemented yet/)).toBeInTheDocument();
+    expect(screen.getByText(/To open files, turn on the drive on Home and use File Explorer/)).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/not implemented/);
   });
 });
 
@@ -183,7 +186,7 @@ describe('Files: navigation', () => {
 
     // Disconnect elsewhere (Cloud Accounts), then come back.
     mock.storage.listAccounts.mockResolvedValue({ ok: true, value: [DRIVE] });
-    await userEvent.click(screen.getByRole('button', { name: 'Cloud Accounts' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Accounts' }));
     await userEvent.click(await screen.findByRole('button', { name: 'Disconnect Dropbox box.owner@example.com' }));
     await userEvent.click(within(screen.getByRole('group', { name: /Confirm/ })).getByRole('button', { name: 'Disconnect' }));
     await waitFor(() => expect(screen.queryByText('box.owner@example.com')).not.toBeInTheDocument());
@@ -201,8 +204,8 @@ describe('Files: navigation', () => {
     await openAccount('Dropbox — box.owner@example.com');
     expect(await screen.findByRole('alert')).toHaveTextContent(/needs to be connected again/);
     expect(mock.storage.listFiles).not.toHaveBeenCalled();
-    await userEvent.click(screen.getByRole('button', { name: 'Reconnect in Cloud Accounts' }));
-    expect(await screen.findByRole('heading', { name: 'Cloud Accounts' })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Reconnect on Accounts' }));
+    expect(await screen.findByRole('heading', { name: 'Accounts' })).toBeInTheDocument();
   });
 
   it('shows empty, permission, network and expired-listing states', async () => {
@@ -211,8 +214,8 @@ describe('Files: navigation', () => {
     expect(await screen.findByText('This folder is empty.')).toBeInTheDocument();
 
     for (const [error, text] of [
-      ['permission-denied', /denied access/],
-      ['backend-unreachable', /backend could not be reached/],
+      ['permission-denied', /didn’t allow access/],
+      ['backend-unreachable', /couldn’t finish this request/],
       ['continuation-expired', /listing expired/]
     ] as const) {
       mock.storage.listFiles.mockResolvedValue({ ok: false, error });
@@ -221,7 +224,7 @@ describe('Files: navigation', () => {
     }
   });
 
-  it('explains that opening files, documents and links is not implemented', async () => {
+  it('explains how to open files, and that documents and links can’t be opened here', async () => {
     await openFiles((m) =>
       m.storage.listFiles.mockResolvedValue(
         page([file('id:f1', 'report.pdf', { mimeType: null, canDownload: false }), file('id:l', 'Link', { kind: 'SHORTCUT', mimeType: null, sizeBytes: null })])
@@ -229,9 +232,9 @@ describe('Files: navigation', () => {
     );
     await openAccount('Dropbox — box.owner@example.com');
     await userEvent.click(await screen.findByRole('button', { name: 'report.pdf (PDF file)' }));
-    expect(screen.getByText(/Opening “report.pdf” isn’t implemented yet/)).toBeInTheDocument();
+    expect(screen.getByText(/To open “report.pdf”, turn on the drive on Home and open it in File Explorer/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Link (Link)' }));
-    expect(screen.getByText(/Following shortcuts and links isn’t implemented yet/)).toBeInTheDocument();
+    expect(screen.getByText(/HyperDrive can’t follow shortcuts and links yet/)).toBeInTheDocument();
   });
 
   it('verify read shows only digest facts and sends a bounded request', async () => {
@@ -303,15 +306,15 @@ describe('Files: navigation', () => {
     );
     await openAccount('Dropbox — box.owner@example.com');
     await userEvent.click(await screen.findByRole('button', { name: /^a.bin/ }));
-    expect(screen.getByText(/needs this account to be reconnected with read permission/)).toBeInTheDocument();
+    expect(screen.getByText(/reconnect this account on the Accounts screen and allow file access/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: /^b.bin/ }));
     expect(screen.queryByRole('region', { name: 'Verify file read' })).not.toBeInTheDocument();
     expect(mock.storage.verifyFileRead).not.toHaveBeenCalled();
   });
 
-  it('without accounts, points to Cloud Accounts', async () => {
+  it('without accounts, points to Accounts', async () => {
     await openFiles(() => undefined, []);
-    await userEvent.click(await screen.findByRole('button', { name: 'Go to Cloud Accounts' }));
-    expect(await screen.findByRole('heading', { name: 'Cloud Accounts' })).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole('button', { name: 'Go to Accounts' }));
+    expect(await screen.findByRole('heading', { name: 'Accounts' })).toBeInTheDocument();
   });
 });

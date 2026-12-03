@@ -37,9 +37,9 @@ export function canVerifyRead(file: StorageFile, account: ConnectedAccount): boo
 const MESSAGES: Record<ReadError, string> = {
   'unsupported-file': 'This item can’t be read as an ordinary file (folders, shortcuts, native documents and restricted files aren’t supported).',
   'content-permission-missing':
-    'This account was connected without permission to read file contents. Reconnect it in Cloud Accounts to grant read access.',
-  'needs-reconnect': 'This account needs to be reconnected in Cloud Accounts.',
-  'agent-unavailable': 'The local agent isn’t running. Check the Local agent card on the Dashboard.',
+    'This account was connected without permission to read file contents. Reconnect it on the Accounts screen and allow file access.',
+  'needs-reconnect': 'This account needs to be reconnected on the Accounts screen.',
+  'agent-unavailable': 'HyperDrive’s background service isn’t running. Restart it under Settings → Advanced.',
   'not-found': 'The file wasn’t found. It may have been moved or deleted.',
   forbidden: 'The provider refused access to this file.',
   'file-changed': 'The file changed since it was listed. Refresh the folder and try again.',
@@ -48,8 +48,8 @@ const MESSAGES: Record<ReadError, string> = {
   'range-not-supported': 'The provider didn’t honor the byte range, so the read was stopped.',
   'credential-rejected': 'The provider rejected the delegated access. Try again; if it persists, reconnect the account.',
   'invalid-request': 'The offset or length isn’t valid.',
-  'session-expired': 'Your session has expired. Sign in again.',
-  'backend-unreachable': 'The HyperDrive server couldn’t be reached.',
+  'session-expired': 'HyperDrive lost access to this account. Reconnect it on the Accounts screen.',
+  'backend-unreachable': 'HyperDrive couldn’t finish this request. Try again; if it keeps happening, restart HyperDrive.',
   cancelled: 'The read was cancelled.',
   unknown: 'The read failed for an unexpected reason.'
 };

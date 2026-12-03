@@ -22,6 +22,15 @@ export default tseslint.config(
     languageOptions: { globals: globals.node }
   },
   {
+    // Batch UI-1: dev-only screenshot tool (Electron main + sandboxed CommonJS preload); not part of the build.
+    files: ['scripts/**/*.{mjs,cjs}'],
+    languageOptions: { globals: { ...globals.node, ...globals.browser } }
+  },
+  {
+    files: ['scripts/**/*.cjs'],
+    rules: { '@typescript-eslint/no-require-imports': 'off' }
+  },
+  {
     files: ['src/renderer/**/*.{ts,tsx}', 'test/**/*.ts'],
     languageOptions: { globals: globals.browser },
     plugins: { 'react-hooks': reactHooks },

@@ -85,6 +85,9 @@ export interface VirtualDriveApi {
   /** Only while not mounted. */
   setDriveLetter(input: { letter: string }): Promise<VirtualDriveResult<VirtualDriveStatus>>;
   onChange(listener: (status: VirtualDriveStatus) => void): () => void;
+  /** Batch UI-2: whether HyperDrive turns the drive on by itself when it starts (default off). */
+  getAutoStart(): Promise<boolean>;
+  setAutoStart(input: { enabled: boolean }): Promise<boolean>;
 }
 
 export const VirtualDriveIpcChannel = {
@@ -93,7 +96,9 @@ export const VirtualDriveIpcChannel = {
   unmount: 'hyperdrive:vfs:unmount',
   openInExplorer: 'hyperdrive:vfs:open-in-explorer',
   setDriveLetter: 'hyperdrive:vfs:set-drive-letter',
-  changed: 'hyperdrive:vfs:changed'
+  changed: 'hyperdrive:vfs:changed',
+  getAutoStart: 'hyperdrive:vfs:get-auto-start',
+  setAutoStart: 'hyperdrive:vfs:set-auto-start'
 } as const;
 
 export const DEFAULT_DRIVE_LETTER = 'H';
@@ -104,4 +109,4 @@ export function isAllowedDriveLetter(value: unknown): value is string {
 }
 
 export const READ_ONLY_NOTICE =
-  'Read-only virtual drive: files are read from your cloud accounts on demand through the local agent. Nothing can be written, renamed or deleted here, and files aren’t available offline.';
+  'Read-only: files are downloaded from your cloud accounts when you open them. Nothing on the drive can be changed, renamed or deleted, and files aren’t available offline.';

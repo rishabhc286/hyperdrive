@@ -4,8 +4,8 @@ HyperDrive can mount a Windows drive (default `H:`) that shows your connected cl
 Explorer and lets applications **read** their files on demand. Nothing can be written, renamed or
 deleted through the drive. Batch 8 added folders and file details; Batch 9 added file content.
 
-> Read-only virtual drive: files are read from your cloud accounts on demand through the local
-> agent. Nothing can be written, renamed or deleted here, and files aren't available offline.
+> Read-only: files are downloaded from your cloud accounts when you open them. Nothing on the drive
+> can be changed, renamed or deleted, and files aren't available offline.
 
 **What has actually been tested** (see [Tested matrix](#tested-matrix)): Windows file APIs
 (`ReadFile` buffered and non-cached, `CopyFile`, directory listing, attribute queries) from Node.js
@@ -43,8 +43,9 @@ The desktop finds `..\vfs\build\hyperdrive-vfs.exe` in development. To use anoth
 `HYPERDRIVE_VFS_EXE` to an **absolute** `.exe` path in the desktop's window. A packaged app has no
 bundled VFS yet (no installer) and reports "virtual drive program missing".
 
-**Use it:** sign in → connect an account → **Overview → Virtual drive → Mount** → **Open in
-Explorer**. Choose another letter (D–Z) in the card before mounting if `H:` is taken.
+**Use it:** connect an account → **Home → Turn on drive H:** → **Open H: in File Explorer**
+(Batch UI-1 wording; "turn on" = mount). Choose another letter (D–Z) in the card before turning it
+on if `H:` is taken. The top bar shows the drive's state on every screen.
 
 ### Opt-in checks on a real WinFsp mount (never run by unit tests)
 
@@ -269,8 +270,8 @@ and serves WinFsp continuation markers from one stable snapshot per open directo
 
 ## Desktop card
 
-**Mounted as H: — read-only virtual drive**, the notice above, **Open in Explorer**, **Unmount**,
-and the agent's real counters since it started: open files, reads by the drive, bytes returned to
+**Drive H: is on**, the notice above, **Open H: in File Explorer**, **Turn off** (Batch UI-1 wording
+for mount/unmount), and behind **Show activity** the agent's real counters since it started: open files, reads by the drive, bytes returned to
 Windows, bytes downloaded from the cloud, bytes from the local encrypted cache, plus a safe message
 for the last read problem (reconnect needed, no content permission, session ended, network,
 timeout, rate limited, file changed, unsupported, not found). No file names, ids or bytes.

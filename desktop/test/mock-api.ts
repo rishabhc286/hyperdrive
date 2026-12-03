@@ -6,6 +6,7 @@ import { vi } from 'vitest';
 import type { HyperdriveApi } from '../src/shared/api';
 import type { StorageApi } from '../src/shared/storage';
 import type { AgentApi, AgentStatus } from '../src/shared/agent';
+import type { AppearanceApi } from '../src/shared/appearance';
 
 /** A fake preload bridge (Batch 14: no HyperDrive sign-in and no backend health). */
 export function createMockApi() {
@@ -14,16 +15,18 @@ export function createMockApi() {
   const cache = createMockCache();
   const vfs = createMockVfs();
   const streaming = createMockStreaming();
+  const appearance = { setTheme: vi.fn<AppearanceApi['setTheme']>(() => Promise.resolve(null)) };
 
   const api: HyperdriveApi = {
     storage,
     agent: agent.api,
     cache,
     vfs: vfs.api,
-    streaming
+    streaming,
+    appearance
   };
 
-  return { api, storage, agent, cache, vfs, streaming };
+  return { api, storage, agent, cache, vfs, streaming, appearance };
 }
 
 /** Fake storage bridge; every method resolves with an empty success unless a test overrides it. */
@@ -66,6 +69,7 @@ export const VFS_READY: VirtualDriveStatus = {
 export function createMockVfs(initial: VirtualDriveStatus = VFS_READY) {
   let listener: ((s: VirtualDriveStatus) => void) | null = null;
   let current = initial;
+  let autoStart = false;
   const api = {
     getStatus: vi.fn<VirtualDriveApi['getStatus']>(() => Promise.resolve(current)),
     mount: vi.fn<VirtualDriveApi['mount']>(() =>
@@ -88,7 +92,9 @@ export function createMockVfs(initial: VirtualDriveStatus = VFS_READY) {
       return () => {
         listener = null;
       };
-    })
+    }),
+    getAutoStart: vi.fn<VirtualDriveApi['getAutoStart']>(() => Promise.resolve(autoStart)),
+    setAutoStart: vi.fn<VirtualDriveApi['setAutoStart']>((input) => Promise.resolve((autoStart = input.enabled)))
   };
   return {
     api,

@@ -37,7 +37,7 @@ npm run dev                # or: npm run build; npm start
 ```
 
 - **Automatic start:** the desktop app starts the agent when it launches, whatever the sign-in
-  state, and shows it under **Overview → Local agent** and **Settings → About this build**.
+  state, and shows it under **Settings → Advanced → Local agent** and **About this build** (Batch UI-1).
 - **Not standalone:** the agent isn't meant to be run by hand. Started without the bootstrap
   message, it waits 10 s and then exits with `bootstrap_timeout`. Started with any
   command-line argument, it exits immediately.

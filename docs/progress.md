@@ -1,5 +1,50 @@
 # Progress
 
+## Batch UI-2: Windows integration (2026-12-03, on `batch-ui-1` with UI-1, not committed)
+
+Owner approved (2026-12-03): window memory, title bar/background matching the theme, optional drive
+turn-on at start. Main process + IPC + settings files (see [ui.md](ui.md#batch-ui-2-windows-integration-owner-approved-2026-12-03)).
+
+- **New:** `main/window-state.ts`, `main/appearance.ts`, `main/vfs/auto-start.ts`, `shared/appearance.ts`;
+  `DriveSettings` keeps `autoStart` next to the letter (older files = off); IPC channels
+  `appearance:set-theme`, `vfs:get-auto-start`, `vfs:set-auto-start` (strict payload checks);
+  Settings → Drive card.
+- **Left out:** the see-through Mica background (a test window on this PC didn't show it behind a
+  solid background; a proper check needs the real screen).
+- **Checks (local):** desktop typecheck, lint, vitest 352 passed, build OK; one real start/close of
+  the development app (no errors, both new files written, agent stopped). **Not executed:** auto-start
+  with real accounts, the title bar colours on screen, a second monitor.
+
+## Batch UI-1: app UI and UX (2026-12-03, in progress on `batch-ui-1`, not committed)
+
+Owner: moved before Batch 16; Step 1 design approved with "go with your recommendations" (Home /
+Accounts / Files / Settings, "Turn on / Turn off", developer screens under Settings → Advanced,
+friendly plain wording, screenshot script) and theme decision A (System / Light / Dark saved in the
+window's localStorage, own ink-style switch, no new dependency). Guide: [ui.md](ui.md).
+
+- **Renderer only** (no IPC, storage, provider, cache or security change):
+  - new `theme.ts`, `Problem.tsx` (Show details: own code + time only), `ConfirmPanel.tsx`;
+  - Shell (skip link, focus to the page heading, drive pill, theme switch), Home (first-run steps),
+    drive card, Accounts (chips, simpler Google 7-day text), Cache, Remove all, Files and Verify read
+    wording; old server-era messages ("sign in again", "backend", "not implemented yet") replaced;
+  - `styles.css`: light + dark tokens following Windows, rem sizes, 32 px buttons, focus ring; the page
+    grows with the window (two columns on Home and Settings when wide; owner feedback: maximized looked
+    like a small window).
+- **Second round (owner picked A1, A2, A5, A6):** Files with icons, folders first, friendly dates,
+  filter and no misleading Cache column; short toasts for done messages (`Toasts.tsx`; warnings stay
+  inline); a **Help** screen (`Help.tsx`); first run marks the Drive card as the next step and says
+  “You’re all set” with focus on Open. Still renderer only.
+- **Shared text:** `READ_ONLY_NOTICE` in `shared/vfs.ts` (wording only).
+- **Dev tool:** `desktop/scripts/ui-screenshots/` (Electron `capturePage`, fake bridge, never shipped).
+- **Tests:** new `ui-states.test.tsx`, `src/main/renderer-styles.test.ts` (contrast, dark blocks,
+  rem; control-tested), rewritten `App.test.tsx` / `VirtualDriveCard.test.tsx`, updated wording in
+  the others.
+- **Checks (local):** agent `mvnw verify` 188 passed; desktop typecheck, lint, vitest 336 passed
+  (294 before), build OK; 70 screenshots (35 per theme, incl. 1920 × 1080) captured with mock data and looked at.
+- **Not executed:** the real app with real accounts after the change, Narrator, the keyboard focus
+  ring on screen (not capturable hidden), real Windows 125/150 % scaling (zoom used instead), a clean
+  install (owner).
+
 ## Batch 15: local cache controls and cleanup, model C (2026-12-01, in review)
 
 As ADR 0011 (no conflicts found). Details: [cache.md](cache.md#settings-location-and-cleanup-batch-15).
