@@ -6,7 +6,7 @@ Dropbox accounts **directly**, and everything stays on this PC. Design and sourc
 
 ## How it works
 
-1. **Connect** in *Cloud Accounts* opens your default browser on the provider's own consent page.
+1. **Connect** on *Accounts* (or in step 1 on *Home* the first time) opens your default browser on the provider's own consent page.
    - PKCE with `S256` and a random `state` for every attempt; Google also gets a random `nonce`.
    - The verifier, state and code exist only in the app's memory for that attempt.
 2. The browser returns to a **one-shot listener on 127.0.0.1**.
@@ -106,11 +106,11 @@ above. **No backend and no Docker are needed.**
 
 | # | Step | Expected |
 | --- | --- | --- |
-| 1 | Open the app | Opens straight into Overview. No sign-in screen and no "Backend" card. Cloud Accounts shows both Connect buttons enabled |
+| 1 | Open the app | Opens straight into Home ("Welcome to HyperDrive" with 3 steps when no account is connected). No sign-in screen and no "Backend" card. Both Connect buttons are enabled |
 | 2 | **Connect Dropbox**, approve in the browser | The browser page says "Almost done"; the account appears as *Connected* with your Dropbox name |
 | 3 | Files → the Dropbox account → `HyperDrive-test-files\HD-Test` | Files listed, with sizes |
 | 4 | **Verify file read** on a test file twice | SHA-256 equals `SHA256-manifest.txt`; second read is a cache hit (Dropbox) |
-| 5 | Mount H:, open `H:\<Dropbox account>\HyperDrive-test-files\HD-Test\` and copy a file out | Copy matches the manifest |
+| 5 | Turn on drive H: (Home), open `H:\<Dropbox account>\HyperDrive-test-files\HD-Test\` and copy a file out | Copy matches the manifest |
 | 6 | **Connect Google Drive** with a test user, approve (keep the Drive permission ticked) | Account appears; browsing and Verify read work (Google: never cached) |
 | 7 | Connect Google again, **untick** the Drive permission | "Google Drive access wasn’t granted…", nothing added |
 | 8 | Start a connection, then **Cancel** in the app | Shows cancelled; finishing in the browser afterwards adds nothing |

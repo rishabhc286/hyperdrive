@@ -13,6 +13,9 @@ async function renderApp(agent: AgentStatus) {
   mock.agent.set(agent);
   const view = render(<App api={mock.api} />);
   await screen.findByRole('navigation', { name: 'Main' });
+  // Batch UI-1: the local agent card lives under Settings → Advanced.
+  await userEvent.click(screen.getByRole('button', { name: 'Settings' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Advanced (for troubleshooting)' }));
   return { mock, view };
 }
 
@@ -26,10 +29,8 @@ describe('Local agent status', () => {
     expect(card()).toHaveTextContent('2 min');
     expect(card()).toHaveTextContent(/read bounded byte ranges \(at most 4 MiB at a time\)/);
     expect(card()).not.toHaveTextContent(/doesn’t cache anything or create a drive yet/);
-    // The other surfaces keep their own, separate status.
-    expect(await screen.findByRole('article', { name: 'Virtual drive' })).toHaveTextContent(/Read-only virtual drive/);
     expect(screen.queryByRole('article', { name: 'Backend' })).not.toBeInTheDocument(); // Batch 14: no backend
-    expect(document.body.textContent).not.toMatch(/mounted|cached \d|MB\/s|Drive connected/i);
+    expect(card().textContent).not.toMatch(/cached \d|MB\/s|Drive connected/i);
   });
 
   it('shows an actionable error when the agent failed', async () => {
@@ -79,9 +80,8 @@ describe('Local agent status', () => {
 
   it('settings lists the agent separately from the backend and the virtual drive', async () => {
     await renderApp(AGENT_READY);
-    await userEvent.click(screen.getByRole('button', { name: 'Settings' }));
     expect(await screen.findByText('Ready (version 0.1.0-SNAPSHOT)')).toBeInTheDocument();
-    expect(screen.getByText('Read-only, metadata only (manage it on Overview)')).toBeInTheDocument();
+    expect(screen.getByText('Read-only (turn it on or off on Home)')).toBeInTheDocument();
   });
 
   it('cloud browsing keeps working while the agent is down', async () => {

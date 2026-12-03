@@ -35,7 +35,7 @@ async function openAccounts(setup?: (mock: ReturnType<typeof createMockApi>) => 
   const mock = createMockApi();
   setup?.(mock);
   render(<App api={mock.api} pollIntervalMs={5} />);
-  await userEvent.click(await screen.findByRole('button', { name: 'Cloud Accounts' }));
+  await userEvent.click(await screen.findByRole('button', { name: 'Accounts' }));
   return mock;
 }
 
@@ -68,7 +68,7 @@ describe('Cloud Accounts: connecting', () => {
     await userEvent.click(screen.getByRole('button', { name: `Connect ${name}` }));
 
     expect(mock.storage.beginConnection).toHaveBeenCalledWith({ provider });
-    expect(await screen.findByText(new RegExp(`Finish connecting ${name} in your browser`))).toBeInTheDocument();
+    expect(await screen.findByText(new RegExp(`Your browser opened\\. Sign in to ${name} there`))).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Connect Google Drive' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Connect Dropbox' })).toBeDisabled();
     finished = true;
@@ -86,7 +86,7 @@ describe('Cloud Accounts: connecting', () => {
       });
     });
     await userEvent.click(screen.getByRole('button', { name: 'Connect Dropbox' }));
-    expect(await screen.findByText(/Dropbox reconnected\. This account was already connected/)).toBeInTheDocument();
+    expect(await screen.findByText(/Dropbox reconnected\. It was already connected/)).toBeInTheDocument();
   });
 
   it('explains provider-specific failures using the server error code', async () => {
@@ -173,9 +173,9 @@ describe('Cloud Accounts: connected accounts', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Disconnect Dropbox box.owner@example.com' }));
 
     const confirm = screen.getByRole('group', { name: /Confirm disconnecting Dropbox/ });
-    expect(confirm).toHaveTextContent(/does not revoke HyperDrive’s authorization at Dropbox/);
-    expect(confirm).toHaveTextContent(/does not delete anything in Dropbox/);
-    expect(confirm).toHaveTextContent(/other accounts stay connected/);
+    expect(confirm).toHaveTextContent(/Dropbox still lists HyperDrive as allowed/);
+    expect(confirm).toHaveTextContent(/Not affected.*Your files in Dropbox/);
+    expect(confirm).toHaveTextContent(/Your other accounts/);
     expect(confirm).toHaveTextContent('dropbox.com/account/connected_apps');
     await userEvent.click(within(confirm).getByRole('button', { name: 'Keep connected' }));
     expect(mock.storage.disconnectAccount).not.toHaveBeenCalled();
@@ -205,13 +205,13 @@ describe('Cloud Accounts: connected accounts', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Disconnect Google Drive drive.owner@example.com' }));
     const googleConfirm = screen.getByRole('group', { name: /Confirm disconnecting Google Drive/ });
     expect(googleConfirm).toHaveTextContent('myaccount.google.com/permissions');
-    expect(googleConfirm).toHaveTextContent(/doesn’t revoke Google access itself/);
+    expect(googleConfirm).toHaveTextContent(/Google still lists HyperDrive as allowed/);
     await userEvent.click(within(googleConfirm).getByRole('button', { name: 'Keep connected' }));
 
-    await userEvent.click(screen.getByRole('button', { name: 'Revoke Dropbox access and disconnect box.owner@example.com' }));
-    const confirm = screen.getByRole('group', { name: /Confirm revoking Dropbox access/ });
-    expect(confirm).toHaveTextContent(/disconnects it here even if Dropbox doesn’t confirm/);
-    expect(confirm).toHaveTextContent(/Nothing in your Dropbox is deleted/);
+    await userEvent.click(screen.getByRole('button', { name: 'Remove HyperDrive’s access at Dropbox and disconnect box.owner@example.com' }));
+    const confirm = screen.getByRole('group', { name: /Confirm removing Dropbox access/ });
+    expect(confirm).toHaveTextContent(/still disconnects the account here/);
+    expect(confirm).toHaveTextContent(/Not affected.*Your files in Dropbox/);
     expect(mock.storage.revokeAndDisconnect).not.toHaveBeenCalled();
 
     mock.storage.revokeAndDisconnect.mockResolvedValueOnce({
@@ -219,13 +219,13 @@ describe('Cloud Accounts: connected accounts', () => {
       value: { revocation: 'unknown', reason: 'no_definite_answer', disconnected: true }
     });
     mock.storage.listAccounts.mockResolvedValue({ ok: true, value: [DRIVE] });
-    await userEvent.click(within(confirm).getByRole('button', { name: 'Revoke access and disconnect' }));
+    await userEvent.click(within(confirm).getByRole('button', { name: 'Remove access and disconnect' }));
 
     expect(mock.storage.revokeAndDisconnect).toHaveBeenCalledWith({ accountId: BOX.id });
     expect(mock.storage.disconnectAccount).not.toHaveBeenCalled();
-    const notice = await screen.findByText(/unknown whether the authorization was revoked/);
-    expect(notice).toHaveTextContent(/unknown whether the authorization was revoked/);
-    expect(notice).toHaveTextContent(/was disconnected from HyperDrive/);
+    const notice = await screen.findByText(/unknown whether HyperDrive’s access was removed/);
+    expect(notice).toHaveTextContent(/unknown whether HyperDrive’s access was removed/);
+    expect(notice).toHaveTextContent(/was disconnected and its saved access was deleted/);
     expect(notice).toHaveTextContent('dropbox.com/account/connected_apps');
     expect(notice).not.toHaveTextContent(/confirmed that/);
   });
@@ -243,7 +243,7 @@ describe('Cloud Accounts: connected accounts', () => {
     const mock = await openAccounts((m) =>
       m.storage.listAccounts.mockResolvedValue({ ok: true, value: [DRIVE, { ...BOX, contentReadGranted: false }] })
     );
-    expect(await screen.findByText(/can’t read file contents. Reconnect to grant read access/)).toBeInTheDocument();
+    expect(await screen.findByText(/isn’t allowed to open files\. Click Reconnect/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Reconnect Google Drive drive.owner@example.com' })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Reconnect Dropbox box.owner@example.com' }));
     expect(mock.storage.beginConnection).toHaveBeenCalledWith({ provider: 'DROPBOX' });
@@ -251,7 +251,7 @@ describe('Cloud Accounts: connected accounts', () => {
 
   it('shows a retryable error when accounts cannot be loaded', async () => {
     const mock = await openAccounts((m) => m.storage.listAccounts.mockResolvedValue({ ok: false, error: 'backend-unreachable' }));
-    expect(await screen.findByText(/Connected accounts couldn’t be loaded/)).toBeInTheDocument();
+    expect(await screen.findByText(/Your accounts couldn’t be loaded/)).toBeInTheDocument();
     mock.storage.listAccounts.mockResolvedValue({ ok: true, value: [DRIVE] });
     await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await waitFor(() => expect(screen.getByText('drive.owner@example.com')).toBeInTheDocument());
@@ -269,7 +269,7 @@ describe('Cloud Accounts: reconnect messages (Batch 14)', () => {
     const mock = await openAccounts((m) =>
       m.storage.listAccounts.mockResolvedValue({ ok: true, value: [{ ...DRIVE, status: 'NEEDS_RECONNECT', lastErrorCode: 'refresh_rejected' }] })
     );
-    expect(await screen.findByText(/Google ends the access about every 7 days/)).toBeInTheDocument();
+    expect(await screen.findByText(/Google asks you to reconnect about once a week/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: /^Reconnect Google Drive/ }));
     expect(mock.storage.beginConnection).toHaveBeenCalledWith({ provider: 'GOOGLE_DRIVE' });
   });

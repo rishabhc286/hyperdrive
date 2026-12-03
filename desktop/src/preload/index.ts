@@ -4,6 +4,7 @@ import { CacheIpcChannel, type CacheApi } from '../shared/cache';
 import { StreamingIpcChannel, type StreamingApi } from '../shared/streaming';
 import { VirtualDriveIpcChannel, type VirtualDriveApi, type VirtualDriveStatus } from '../shared/vfs';
 import type { HyperdriveApi } from '../shared/api';
+import { AppearanceIpcChannel, type AppearanceApi } from '../shared/appearance';
 import { StorageIpcChannel, type StorageApi } from '../shared/storage';
 
 // Narrow, purpose-built API. Raw ipcRenderer is never exposed, no method accepts a URL, and no
@@ -91,7 +92,14 @@ const vfs: VirtualDriveApi = {
     return () => {
       ipcRenderer.removeListener(VirtualDriveIpcChannel.changed, wrapped);
     };
-  }
+  },
+  getAutoStart: () => ipcRenderer.invoke(VirtualDriveIpcChannel.getAutoStart),
+  setAutoStart: (input) => ipcRenderer.invoke(VirtualDriveIpcChannel.setAutoStart, { enabled: input.enabled === true })
+};
+
+// Batch UI-2: the theme choice only, so the title bar and window background match it.
+const appearance: AppearanceApi = {
+  setTheme: (input) => ipcRenderer.invoke(AppearanceIpcChannel.setTheme, { theme: String(input.theme) })
 };
 
 const api: HyperdriveApi = {
@@ -99,7 +107,8 @@ const api: HyperdriveApi = {
   agent,
   cache,
   vfs,
-  streaming
+  streaming,
+  appearance
 };
 
 contextBridge.exposeInMainWorld('hyperdrive', api);

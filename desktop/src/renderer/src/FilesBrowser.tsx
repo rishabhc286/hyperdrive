@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ConnectedAccount, StorageApi, StorageError, StorageFile } from '../../shared/storage';
+import { accountChip } from './CloudAccounts';
+import { FileIcon } from './FileIcon';
 import { ProviderIcon } from './ProviderIcon';
 import {
   accountLabel,
   accountTitle,
-  formatDate,
   formatSize,
   kindLabel,
   providerName,
@@ -61,6 +62,7 @@ export function FilesBrowser({ storage, accounts, onReloadAccounts, onOpenAccoun
   const [refreshCount, setRefreshCount] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
   const [verifying, setVerifying] = useState<{ accountId: string; file: StorageFile } | null>(null);
+  const [filter, setFilter] = useState<{ readonly folderKey: string; readonly text: string }>({ folderKey: '', text: '' });
   const seq = useRef(0);
 
   // A disconnected (or unknown) account falls back to All storage; its listing is never shown again.
@@ -70,7 +72,9 @@ export function FilesBrowser({ storage, accounts, onReloadAccounts, onOpenAccoun
   const folder = path[path.length - 1] ?? null;
   const accountId = account?.id ?? null;
   const needsReconnect = account?.status === 'NEEDS_RECONNECT';
-  const requestKey = `${accountId ?? ''}|${path.map((c) => c.locator ?? '').join('\u0000')}|${refreshCount}`;
+  const folderKey = `${accountId ?? ''}|${path.map((c) => c.locator ?? '').join('\u0000')}`;
+  const requestKey = `${folderKey}|${refreshCount}`;
+  const filterText = filter.folderKey === folderKey ? filter.text : '';
   const listing: Listing = needsReconnect
     ? { status: 'error', error: 'needs-reconnect' }
     : keyed?.key === requestKey
@@ -158,11 +162,11 @@ export function FilesBrowser({ storage, accounts, onReloadAccounts, onOpenAccoun
         }
         return;
       case 'SHORTCUT':
-        setNotice(`“${file.name}” is a ${kindLabel(file).toLowerCase()}. Following shortcuts and links isn’t implemented yet.`);
+        setNotice(`“${file.name}” is a ${kindLabel(file).toLowerCase()}. HyperDrive can’t follow shortcuts and links yet.`);
         return;
       case 'PROVIDER_DOCUMENT':
         setNotice(
-          `“${file.name}” is a ${kindLabel(file)} item. It has no downloadable file of its own, and opening or exporting it isn’t implemented yet.`
+          `“${file.name}” is a ${kindLabel(file)} item. It has no file of its own to download, so HyperDrive can’t open or export it.`
         );
         return;
       case 'FILE':
@@ -173,10 +177,10 @@ export function FilesBrowser({ storage, accounts, onReloadAccounts, onOpenAccoun
           return;
         }
         if (account && file.canDownload && file.sizeBytes !== null && !account.contentReadGranted) {
-          setNotice(`Opening “${file.name}” isn’t implemented yet. Reading file contents also needs this account to be reconnected with read permission.`);
+          setNotice(`To open “${file.name}”, reconnect this account on the Accounts screen and allow file access, then open it from the drive in File Explorer.`);
           return;
         }
-        setNotice(`Opening “${file.name}” isn’t implemented yet. This build only shows file details.`);
+        setNotice(`To open “${file.name}”, turn on the drive on Home and open it in File Explorer. This list only shows file details.`);
         return;
     }
   };
@@ -193,7 +197,7 @@ export function FilesBrowser({ storage, accounts, onReloadAccounts, onOpenAccoun
             <div className="muted">
               <p>Connect a Google Drive or Dropbox account to browse its files here.</p>
               <button type="button" className="button" onClick={onOpenAccounts}>
-                Go to Cloud Accounts
+                Go to Accounts
               </button>
             </div>
           </div>
@@ -258,9 +262,8 @@ export function FilesBrowser({ storage, accounts, onReloadAccounts, onOpenAccoun
       </nav>
 
       <p className="muted small">
-        {account ? scopeNote(account) : 'Each connected account has its own folder tree; open one to browse it.'} Opening,
-        downloading and caching files aren’t implemented yet: nothing is cached on this PC, and the virtual drive is not
-        implemented yet.
+        {account ? scopeNote(account) : 'Each connected account has its own folder tree; open one to browse it.'} This list is
+        for browsing only. To open files, turn on the drive on Home and use File Explorer.
       </p>
 
       {notice && (
@@ -284,6 +287,8 @@ export function FilesBrowser({ storage, accounts, onReloadAccounts, onOpenAccoun
       ) : (
         <ListingView
           listing={listing}
+          filter={filterText}
+          onFilter={(text) => setFilter({ folderKey, text })}
           onActivate={activate}
           onLoadMore={() => void loadMore()}
           onRetry={refresh}
@@ -326,7 +331,9 @@ function AllStorage({ accounts, onOpen }: { accounts: readonly ConnectedAccount[
               {providerName(a.provider)}
               {a.rootType === 'TEAM' ? ' (team space)' : ''}
             </td>
-            <td>{a.status === 'NEEDS_RECONNECT' ? 'Needs reconnect' : 'Connected · read-only'}</td>
+            <td>
+              <span className={`chip chip-${accountChip(a).tone}`}>{accountChip(a).text}</span>
+            </td>
           </tr>
         ))}
       </tbody>
@@ -334,14 +341,40 @@ function AllStorage({ accounts, onOpen }: { accounts: readonly ConnectedAccount[
   );
 }
 
+/** Folders first (like File Explorer), otherwise the provider's order. */
+export function foldersFirst(items: readonly StorageFile[]): StorageFile[] {
+  return [...items.filter((f) => f.kind === 'FOLDER'), ...items.filter((f) => f.kind !== 'FOLDER')];
+}
+
+/** "Today, 3:05 PM", "Yesterday, 9:12 AM", "3 Feb" or "3 Feb 2024"; "—" when unknown. */
+export function friendlyDate(iso: string | null, now: Date = new Date()): string {
+  if (!iso) return '—';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '—';
+  const time = date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((day(now) - day(date)) / 86_400_000);
+  if (days === 0) return `Today, ${time}`;
+  if (days === 1) return `Yesterday, ${time}`;
+  return date.toLocaleDateString(undefined, {
+    day: 'numeric',
+    month: 'short',
+    ...(date.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' })
+  });
+}
+
 function ListingView({
   listing,
+  filter,
+  onFilter,
   onActivate,
   onLoadMore,
   onRetry,
   onOpenAccounts
 }: {
   listing: Listing;
+  filter: string;
+  onFilter: (text: string) => void;
   onActivate: (file: StorageFile) => void;
   onLoadMore: () => void;
   onRetry: () => void;
@@ -350,7 +383,7 @@ function ListingView({
   if (listing.status === 'loading') {
     return (
       <p className="muted" role="status">
-        Loading…
+        Loading this folder…
       </p>
     );
   }
@@ -361,7 +394,7 @@ function ListingView({
         <div className="actions">
           {listing.error === 'needs-reconnect' ? (
             <button type="button" className="button button-small" onClick={onOpenAccounts}>
-              Reconnect in Cloud Accounts
+              Reconnect on Accounts
             </button>
           ) : (
             <button type="button" className="button button-small" onClick={onRetry}>
@@ -372,50 +405,78 @@ function ListingView({
       </div>
     );
   }
-  if (listing.items.length === 0) {
+  if (listing.items.length === 0 && !listing.continuation) {
     return (
       <div className="empty">
         <p className="empty-title">This folder is empty.</p>
       </div>
     );
   }
+  const query = filter.trim().toLowerCase();
+  const items = foldersFirst(query ? listing.items.filter((f) => f.name.toLowerCase().includes(query)) : listing.items);
   return (
     <>
-      <table className="files-table">
-        <thead>
-          <tr>
-            <th scope="col">Name</th>
-            <th scope="col">Type</th>
-            <th scope="col">Size</th>
-            <th scope="col">Modified</th>
-            <th scope="col">Cache</th>
-          </tr>
-        </thead>
-        <tbody>
-          {listing.items.map((file) => (
-            <tr key={file.providerFileId}>
-              <td>
-                {/* One activation path (click, Enter or Space) so a folder can never be opened twice. */}
-                <button
-                  type="button"
-                  className="link-button"
-                  onClick={() => onActivate(file)}
-                  aria-label={file.kind === 'FOLDER' ? `Open folder ${file.name}` : `${file.name} (${kindLabel(file)})`}
-                >
-                  <span aria-hidden="true" className="file-icon">
-                    {file.kind === 'FOLDER' ? '📁' : file.kind === 'SHORTCUT' ? '↪' : file.kind === 'PROVIDER_DOCUMENT' ? '📝' : '📄'}
-                  </span>
-                  {file.name || 'Untitled'}
-                </button>
-              </td>
-              <td>{kindLabel(file)}</td>
-              <td>{formatSize(file.sizeBytes)}</td>
-              <td>{formatDate(file.modifiedAt)}</td>
-              <td>{file.kind === 'FOLDER' ? '—' : 'Not cached'}</td>
+      <div className="files-filter">
+        <label className="field-label" htmlFor="files-filter">
+          Filter this folder
+        </label>
+        <input
+          id="files-filter"
+          className="input"
+          type="search"
+          placeholder="Type part of a name"
+          value={filter}
+          onChange={(e) => onFilter(e.target.value)}
+        />
+        {query && (
+          <p className="muted small" role="status">
+            {items.length} of {listing.items.length} shown
+            {listing.continuation ? '. Only loaded items are searched: use Load more to search further.' : ''}
+          </p>
+        )}
+      </div>
+      {query && items.length === 0 ? (
+        <div className="empty">
+          <p className="empty-title">Nothing here matches “{filter.trim()}”.</p>
+          <button type="button" className="button button-secondary button-small" onClick={() => onFilter('')}>
+            Clear filter
+          </button>
+        </div>
+      ) : (
+        <table className="files-table">
+          <thead>
+            <tr>
+              <th scope="col">Name</th>
+              <th scope="col">Type</th>
+              <th scope="col">Size</th>
+              <th scope="col">Modified</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {items.map((file) => (
+              <tr key={file.providerFileId}>
+                <td>
+                  {/* One activation path (click, Enter or Space) so a folder can never be opened twice. */}
+                  <button
+                    type="button"
+                    className="link-button"
+                    onClick={() => onActivate(file)}
+                    aria-label={file.kind === 'FOLDER' ? `Open folder ${file.name}` : `${file.name} (${kindLabel(file)})`}
+                  >
+                    <FileIcon file={file} />
+                    <span className="file-name">{file.name || 'Untitled'}</span>
+                  </button>
+                </td>
+                <td>{kindLabel(file)}</td>
+                <td>{formatSize(file.sizeBytes)}</td>
+                <td>
+                  {file.modifiedAt ? <time dateTime={file.modifiedAt}>{friendlyDate(file.modifiedAt)}</time> : '—'}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
       {listing.moreError && (
         <div className="notice notice-warn" role="alert">
           More items couldn’t be loaded. {storageErrorMessage(listing.moreError)}

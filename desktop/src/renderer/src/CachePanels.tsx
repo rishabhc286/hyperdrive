@@ -1,19 +1,22 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CacheApi, CacheBudgetResult, CacheBypassReason, CacheDisabledReason, CacheError, CacheStatusView } from '../../shared/cache';
 import { DEFAULT_CACHE_BUDGET, MAX_CACHE_BUDGET, MIN_CACHE_BUDGET } from '../../shared/cache';
+import { ConfirmPanel } from './ConfirmPanel';
+import { Problem } from './Problem';
+import { SuccessNotice, useSuccessMessage } from './Toasts';
 import { formatSize } from './storage-format';
 
 const MIB = 1024 * 1024;
 
 export const DISABLED_MESSAGES: Record<CacheDisabledReason, string> = {
-  'key-unavailable': 'The cache key hasn’t reached the local agent yet. Reads are served without caching.',
+  'key-unavailable': 'The cache is getting ready. Files open normally in the meantime.',
   'key-protection-unavailable':
-    'Windows-protected key storage isn’t available on this PC, so HyperDrive doesn’t store file contents on disk. Reads still work, uncached.',
-  'disabled-by-budget': 'The disk cache is turned off. Reads are streamed without storing anything.',
-  'low-disk': 'The cache drive is nearly full, so new pieces aren’t stored. Files still open and stream normally; caching resumes by itself when space is freed.',
-  'folder-unavailable': 'The cache folder’s drive can’t be reached (unplugged?). Reads still work, without caching.',
-  'agent-unavailable': 'The local agent isn’t running.',
-  'signed-out': 'The cache is available once the app has finished starting.'
+    'Windows can’t protect the cache’s key on this PC, so HyperDrive doesn’t save file pieces. Files still open normally.',
+  'disabled-by-budget': 'The cache is off. Files are downloaded each time you open them.',
+  'low-disk': 'Your disk is nearly full, so new pieces aren’t saved. Files still open normally. Free up some space and the cache resumes by itself.',
+  'folder-unavailable': 'The cache folder’s drive can’t be reached (unplugged?). Files still open, without the cache.',
+  'agent-unavailable': 'HyperDrive’s background service isn’t running.',
+  'signed-out': 'The cache is available once HyperDrive has finished starting.'
 };
 
 export const BYPASS_LABELS: Record<CacheBypassReason, string> = {
@@ -25,14 +28,15 @@ export const BYPASS_LABELS: Record<CacheBypassReason, string> = {
 };
 
 const ERRORS: Record<CacheError, string> = {
-  'agent-unavailable': 'The local agent isn’t running, so cache information isn’t available.',
+  'agent-unavailable': 'HyperDrive’s background service isn’t running, so cache details aren’t available. Restart HyperDrive and try again.',
   'signed-out': 'The cache isn’t ready yet. Try again in a moment.',
   'invalid-request': 'That value isn’t valid.',
-  'not-enough-disk': 'There isn’t enough free space on the cache drive for the smallest cache (256 MB). Free some space, choose another folder, or turn the cache off.',
+  'not-enough-disk':
+    'There isn’t enough free space on that drive even for the smallest cache (256 MB). Free some space, choose another folder, or turn the cache off.',
   'folder-not-allowed':
     'That folder can’t hold the cache. Choose a folder on a local, fixed NTFS drive (not the HyperDrive drive, a network drive, a USB stick or a CD/DVD).',
-  'folder-not-writable': 'HyperDrive can’t write to that folder. Choose another one.',
-  unknown: 'The cache status couldn’t be read.'
+  'folder-not-writable': 'HyperDrive can’t save files in that folder. Choose another one.',
+  unknown: 'The cache details couldn’t be read. Try again.'
 };
 
 function useCacheStatus(cache: CacheApi) {
@@ -69,15 +73,17 @@ export const LOW_DISK_STATUS = 'Cache paused: low disk space';
 function CacheState({ view }: { view: CacheStatusView }) {
   if (view.disabledReason === 'low-disk') {
     return (
-      <p data-testid="cache-state" className="notice notice-warn" role="status">
-        <strong>{LOW_DISK_STATUS}</strong>
-        <span> — {DISABLED_MESSAGES['low-disk']}</span>
-      </p>
+      <div data-testid="cache-state" className="notice notice-warn" role="status">
+        <p>
+          <strong>{LOW_DISK_STATUS}</strong>
+          <span> — {DISABLED_MESSAGES['low-disk']}</span>
+        </p>
+      </div>
     );
   }
   return (
     <p data-testid="cache-state">
-      Disk cache: {view.enabled ? 'On (encrypted)' : 'Off'}
+      Cache: {view.enabled ? 'On (encrypted)' : 'Off'}
       {view.disabledReason ? <span className="muted"> — {DISABLED_MESSAGES[view.disabledReason]}</span> : null}
     </p>
   );
@@ -89,12 +95,17 @@ export function CacheMetrics({ cache }: { cache: CacheApi }) {
   if (state.status === 'loading') return <p className="muted">Loading cache status…</p>;
   if (state.status === 'error') {
     return (
-      <div className="notice notice-warn" role="alert">
-        {ERRORS[state.error]}{' '}
-        <button type="button" className="button button-small" onClick={() => void reload()}>
-          Try again
-        </button>
-      </div>
+      <Problem
+        key={state.error}
+        code={state.error}
+        actions={
+          <button type="button" className="button" onClick={() => void reload()}>
+            Try again
+          </button>
+        }
+      >
+        {ERRORS[state.error]}
+      </Problem>
     );
   }
   const v = state.view;
@@ -194,7 +205,7 @@ export function clampMessage(result: CacheBudgetResult): string {
     case 'disk':
       return `Only ${applied} fits on the cache drive (the cache’s current size plus the free space), so the limit was set to ${applied}.`;
     default:
-      return result.appliedBytes === 0 ? 'Disk cache turned off. Reads are streamed without storing anything.' : `Cache limit set to ${applied}.`;
+      return result.appliedBytes === 0 ? 'Cache turned off. Files are downloaded each time you open them.' : `Cache limit set to ${applied}.`;
   }
 }
 
@@ -205,15 +216,26 @@ export function CacheSettingsPanel({ cache }: { cache: CacheApi }) {
   const { state, setState } = useCacheStatus(cache);
   const [custom, setCustom] = useState('');
   const [message, setMessage] = useState<{ kind: 'info' | 'warn'; text: string } | null>(null);
+  const [success, reportSuccess] = useSuccessMessage();
   const [confirming, setConfirming] = useState<Confirming>(null);
   const [busy, setBusy] = useState(false);
+  /** Done messages go to a short toast; warnings stay here until the next action. */
+  const say = (m: { kind: 'info' | 'warn'; text: string }) => {
+    if (m.kind === 'info') {
+      setMessage(null);
+      reportSuccess(m.text);
+    } else {
+      reportSuccess(null);
+      setMessage(m);
+    }
+  };
 
   if (state.status === 'loading') return <p className="muted">Loading cache settings…</p>;
   if (state.status === 'error') {
     return (
-      <div className="notice notice-warn" role="alert">
+      <Problem key={state.error} code={state.error}>
         {ERRORS[state.error]}
-      </div>
+      </Problem>
     );
   }
   const view = state.view;
@@ -231,12 +253,12 @@ export function CacheSettingsPanel({ cache }: { cache: CacheApi }) {
     const result = await cache.setBudget({ budgetBytes: bytes }).catch(() => ({ ok: false as const, error: 'unknown' as const }));
     setBusy(false);
     if (!result.ok) {
-      setMessage({ kind: 'warn', text: ERRORS[result.error] });
+      say({ kind: 'warn', text: ERRORS[result.error] });
       return;
     }
     setState({ status: 'ready', view: result.value.status });
     setCustom('');
-    setMessage({ kind: result.value.clamped ? 'warn' : 'info', text: clampMessage(result.value) });
+    say({ kind: result.value.clamped ? 'warn' : 'info', text: clampMessage(result.value) });
   };
 
   const clear = async () => {
@@ -246,14 +268,14 @@ export function CacheSettingsPanel({ cache }: { cache: CacheApi }) {
     setBusy(false);
     setConfirming(null);
     if (!result.ok) {
-      setMessage({ kind: 'warn', text: `The cache couldn’t be cleared. ${ERRORS[result.error]}` });
+      say({ kind: 'warn', text: `The cache couldn’t be cleared. ${ERRORS[result.error]}` });
       return;
     }
     const { removed, failed } = result.value;
-    setMessage(
+    say(
       failed > 0
-        ? { kind: 'warn', text: `Removed ${removed} cached chunk file(s); ${failed} couldn’t be deleted and will be retried.` }
-        : { kind: 'info', text: `Cache cleared: removed ${removed} cached chunk file(s).` }
+        ? { kind: 'warn', text: `Removed ${removed} saved file piece(s); ${failed} couldn’t be deleted yet and will be retried.` }
+        : { kind: 'info', text: `Cache cleared: removed ${removed} saved file piece(s).` }
     );
     await refresh();
   };
@@ -265,18 +287,18 @@ export function CacheSettingsPanel({ cache }: { cache: CacheApi }) {
     setBusy(false);
     setConfirming(null);
     if (!result.ok) {
-      setMessage({ kind: 'warn', text: `The cache folder wasn’t changed. ${ERRORS[result.error]}` });
+      say({ kind: 'warn', text: `The cache folder wasn’t changed. ${ERRORS[result.error]}` });
       return;
     }
     const r = result.value;
     if (!r.changed) {
-      setMessage({ kind: 'info', text: 'The cache folder wasn’t changed.' });
+      say({ kind: 'info', text: 'The cache folder wasn’t changed.' });
       return;
     }
     const parts = [`The cache now uses ${r.path}.`, `Removed ${r.removed} file(s) from the old folder.`];
     if (r.failed > 0) parts.push(`${r.failed} couldn’t be deleted; they hold only encrypted data.`);
-    if (r.driveUnmounted) parts.push('The drive was unmounted: mount it again on Overview.');
-    setMessage({ kind: r.failed > 0 ? 'warn' : 'info', text: parts.join(' ') });
+    if (r.driveUnmounted) parts.push('The drive was turned off: turn it on again on Home.');
+    say({ kind: r.failed > 0 ? 'warn' : 'info', text: parts.join(' ') });
     await refresh();
   };
 
@@ -284,18 +306,23 @@ export function CacheSettingsPanel({ cache }: { cache: CacheApi }) {
 
   return (
     <article className="card" aria-labelledby="cache-settings-title">
-      <h2 id="cache-settings-title">File cache</h2>
-      <CacheState view={view} />
+      <h2 id="cache-settings-title">Cache</h2>
       <p className="muted small">
-        Pieces of Dropbox files read through HyperDrive can be kept on this PC, encrypted, so repeat reads don’t download
-        them again (Google Drive reads are never cached). The cache isn’t offline access: the account must still be
-        connected. “Remove all accounts from this PC” deletes the cache and the key that encrypts it.
+        Makes Dropbox files you opened before open faster: HyperDrive keeps pieces of them on this PC, encrypted. Google Drive
+        files are never saved. The cache isn’t offline access: the account must still be connected. “Remove all accounts from
+        this PC” deletes the cache and the key that encrypts it.
       </p>
+      <CacheState view={view} />
+      {view.budgetBytes > 0 && (
+        <div className="usage-bar" aria-hidden="true">
+          <span style={{ width: `${Math.min(100, (view.encryptedBytesOnDisk / view.budgetBytes) * 100).toFixed(1)}%` }} />
+        </div>
+      )}
 
       <dl className="facts small" aria-label="Cache usage">
         <dt>Used</dt>
         <dd data-testid="cache-usage">
-          {formatSize(view.encryptedBytesOnDisk)} of {view.budgetBytes === 0 ? 'Off' : formatSize(view.budgetBytes)}
+          {formatSize(view.encryptedBytesOnDisk)} of {view.budgetBytes === 0 ? 'Off' : formatSize(view.budgetBytes)} used
           {view.overBudgetBytes > 0 ? ` (${formatSize(view.overBudgetBytes)} over while in use; removed when released)` : ''}
         </dd>
         <dt>Folder</dt>
@@ -327,7 +354,7 @@ export function CacheSettingsPanel({ cache }: { cache: CacheApi }) {
           ))}
         </div>
         <label className="field-label" htmlFor="cache-custom">
-          Custom size in GB (256 MB – 1 TB; larger than the drive allows is lowered)
+          Custom size in GB (256 MB to 1 TB; if the drive can’t fit it, HyperDrive uses what fits)
         </label>
         <div className="actions">
           <input
@@ -369,52 +396,49 @@ export function CacheSettingsPanel({ cache }: { cache: CacheApi }) {
       </div>
 
       {confirming === 'clear' && (
-        <div className="confirm" role="group" aria-label="Confirm clearing the cache">
-          <p className="small">
-            Delete all cached file pieces on this PC ({formatSize(view.encryptedBytesOnDisk)})? Files that are open keep
-            working: a piece being read right now is deleted as soon as that read finishes. Your files in Google Drive and
-            Dropbox and your connected accounts aren’t affected. Deleting doesn’t securely erase the disk blocks; what they
-            held was encrypted.
-          </p>
-          <div className="actions">
-            <button type="button" className="button button-small button-danger" disabled={busy} onClick={() => void clear()}>
-              {busy ? 'Clearing…' : 'Clear cache'}
-            </button>
-            <button type="button" className="button button-secondary button-small" disabled={busy} onClick={() => setConfirming(null)}>
-              Keep cache
-            </button>
-          </div>
-        </div>
+        <ConfirmPanel
+          label="Confirm clearing the cache"
+          title="Clear the cache?"
+          removed={[`Saved file pieces on this PC (${formatSize(view.encryptedBytesOnDisk)})`]}
+          notAffected={[
+            'Your connected accounts',
+            'Your files in Google Drive and Dropbox',
+            'Files that are open: they keep working (a piece in use is deleted when its read finishes)'
+          ]}
+          note="Deleting doesn’t securely erase the disk, but what was saved there was encrypted."
+          confirmLabel="Clear cache"
+          busyLabel="Clearing…"
+          cancelLabel="Keep cache"
+          busy={busy}
+          onConfirm={() => void clear()}
+          onCancel={() => setConfirming(null)}
+        />
       )}
       {(confirming === 'folder' || confirming === 'default-folder') && (
-        <div className="confirm" role="group" aria-label="Confirm changing the cache folder">
-          <p className="small">
-            {confirming === 'folder' ? 'Choose a new folder for the cache? ' : 'Go back to the default cache folder? '}
-            The current cache ({formatSize(view.encryptedBytesOnDisk)}) is deleted, not moved, and the new folder starts
-            empty. The drive is unmounted and the local agent restarts; mount the drive again afterwards. Only a folder on
-            a local, fixed NTFS drive can be used (not the HyperDrive drive, a network drive or a USB stick); the cache goes
-            into a “HyperDrive cache” subfolder.
-          </p>
-          <div className="actions">
-            <button
-              type="button"
-              className="button button-small button-danger"
-              disabled={busy}
-              onClick={() => void changeFolder(confirming === 'default-folder')}
-            >
-              {busy ? 'Changing…' : confirming === 'folder' ? 'Choose folder' : 'Use default folder'}
-            </button>
-            <button type="button" className="button button-secondary button-small" disabled={busy} onClick={() => setConfirming(null)}>
-              Cancel
-            </button>
+        <ConfirmPanel
+          key={confirming}
+          label="Confirm changing the cache folder"
+          title={confirming === 'folder' ? 'Choose a new folder for the cache?' : 'Go back to the default cache folder?'}
+          removed={[`The current cache (${formatSize(view.encryptedBytesOnDisk)}): it’s deleted, not moved`]}
+          notAffected={['Your connected accounts', 'Your files in Google Drive and Dropbox']}
+          note="The drive is turned off and HyperDrive’s background service restarts: turn the drive on again afterwards. Pick a folder on a local, fixed NTFS drive (not the HyperDrive drive, a network drive or a USB stick); the cache goes into a “HyperDrive cache” subfolder."
+          confirmLabel={confirming === 'folder' ? 'Choose folder' : 'Use default folder'}
+          busyLabel="Changing…"
+          cancelLabel="Cancel"
+          busy={busy}
+          onConfirm={() => void changeFolder(confirming === 'default-folder')}
+          onCancel={() => setConfirming(null)}
+        />
+      )}
+      {message &&
+        (message.kind === 'warn' ? (
+          <Problem>{message.text}</Problem>
+        ) : (
+          <div className="notice notice-ok" role="status">
+            {message.text}
           </div>
-        </div>
-      )}
-      {message && (
-        <div className={`notice ${message.kind === 'warn' ? 'notice-warn' : 'notice-info'}`} role={message.kind === 'warn' ? 'alert' : 'status'}>
-          {message.text}
-        </div>
-      )}
+        ))}
+      <SuccessNotice text={success} />
     </article>
   );
 }

@@ -6,11 +6,17 @@ import {
   BrowserWindow,
   dialog,
   ipcMain,
+  nativeTheme,
   safeStorage,
+  screen,
   session,
   shell,
   type IpcMainInvokeEvent
 } from 'electron';
+import { AppearanceIpcChannel } from '../shared/appearance';
+import { AppearanceSettings, windowBackground } from './appearance';
+import { MIN_WINDOW_SIZE, placeOnScreen, trackWindowState, WindowStateStore } from './window-state';
+import { DriveAutoStart } from './vfs/auto-start';
 import { AgentIpcChannel } from '../shared/agent';
 import { StorageIpcChannel, type RemoveAllResult, type StorageResult } from '../shared/storage';
 import { AgentManager } from './agent/agent-manager';
@@ -41,7 +47,9 @@ import {
   parseStreamingSettingsPayload,
   parseTransactionPayload,
   parseVerifyReadPayload,
-  parseDriveLetterPayload
+  parseDriveLetterPayload,
+  parseAutoStartPayload,
+  parseThemePayload
 } from './ipc-validation';
 import { StorageManager } from './storage/storage-manager';
 import { isTrustedRendererUrl, type RendererOrigin } from './security';
@@ -105,15 +113,25 @@ async function runLegacyCleanup(): Promise<void> {
 
 let mainWindow: BrowserWindow | null = null;
 
+/** Batch UI-2: theme for the title bar and the window background; window size and position. */
+let appearanceSettings: AppearanceSettings | null = null;
+let windowStateStore: WindowStateStore | null = null;
+
 function createMainWindow(): BrowserWindow {
+  const placed = placeOnScreen(
+    windowStateStore?.loadSync() ?? { width: 1200, height: 780, maximized: false },
+    screen.getAllDisplays().map((d) => d.workArea)
+  );
   const window = new BrowserWindow({
-    width: 1200,
-    height: 780,
-    minWidth: 360,
-    minHeight: 480,
+    width: placed.width,
+    height: placed.height,
+    ...(placed.x !== undefined && placed.y !== undefined ? { x: placed.x, y: placed.y } : {}),
+    minWidth: MIN_WINDOW_SIZE.width,
+    minHeight: MIN_WINDOW_SIZE.height,
     show: false,
     title: 'HyperDrive',
-    backgroundColor: '#0f1217',
+    // Matches the theme the user chose (main applied it to nativeTheme before this): no dark flash in light mode.
+    backgroundColor: windowBackground(nativeTheme.shouldUseDarkColors),
     autoHideMenuBar: true,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
@@ -126,6 +144,8 @@ function createMainWindow(): BrowserWindow {
     }
   });
 
+  if (placed.maximized) window.maximize();
+  if (windowStateStore) trackWindowState(window, windowStateStore);
   window.once('ready-to-show', () => window.show());
   window.on('closed', () => {
     if (mainWindow === window) mainWindow = null;
@@ -186,8 +206,27 @@ function registerIpc(
   reads: ReadCoordinator,
   cache: CacheCoordinator,
   drive: VirtualDriveCoordinator,
-  streaming: StreamingSettingsStore
+  streaming: StreamingSettingsStore,
+  driveSettings: DriveSettings,
+  autoStart: DriveAutoStart
 ): void {
+  // Batch UI-2: the theme choice (title bar + window background) and "turn on the drive at start".
+  handleTrusted(AppearanceIpcChannel.setTheme, async (args) => {
+    const { theme } = parseThemePayload(AppearanceIpcChannel.setTheme, args);
+    nativeTheme.themeSource = theme;
+    mainWindow?.setBackgroundColor(windowBackground(nativeTheme.shouldUseDarkColors));
+    await appearanceSettings?.save(theme).catch(() => undefined);
+    return null;
+  });
+  handleTrusted(VirtualDriveIpcChannel.getAutoStart, (args) => {
+    expectNoArgs(VirtualDriveIpcChannel.getAutoStart, args);
+    return driveSettings.loadAutoStart();
+  });
+  handleTrusted(VirtualDriveIpcChannel.setAutoStart, async (args) => {
+    const { enabled } = parseAutoStartPayload(VirtualDriveIpcChannel.setAutoStart, args);
+    await driveSettings.saveAutoStart(enabled);
+    return driveSettings.loadAutoStart();
+  });
   // Virtual drive (Batch 8): status, mount/unmount, open the confirmed mount, drive letter only.
   handleTrusted(VirtualDriveIpcChannel.getStatus, (args) => {
     expectNoArgs(VirtualDriveIpcChannel.getStatus, args);
@@ -195,10 +234,12 @@ function registerIpc(
   });
   handleTrusted(VirtualDriveIpcChannel.mount, (args) => {
     expectNoArgs(VirtualDriveIpcChannel.mount, args);
+    autoStart.cancel(); // the user acted: no automatic turn-on after this
     return drive.mount();
   });
   handleTrusted(VirtualDriveIpcChannel.unmount, (args) => {
     expectNoArgs(VirtualDriveIpcChannel.unmount, args);
+    autoStart.cancel();
     return drive.unmount();
   });
   handleTrusted(VirtualDriveIpcChannel.openInExplorer, async (args) => {
@@ -210,6 +251,7 @@ function registerIpc(
     return error ? { ok: false, error: 'unknown' } : { ok: true, value: null };
   });
   handleTrusted(VirtualDriveIpcChannel.setDriveLetter, (args) => {
+    autoStart.cancel();
     return drive.setDriveLetter(parseDriveLetterPayload(VirtualDriveIpcChannel.setDriveLetter, args).letter);
   });
   drive.onChange((status) => mainWindow?.webContents.send(VirtualDriveIpcChannel.changed, status));
@@ -219,6 +261,7 @@ function registerIpc(
     if (mountedAgentInstance !== null && instance !== mountedAgentInstance) void drive.teardown();
     mountedAgentInstance = instance;
     drive.refresh(); // the drive's availability depends on the agent (e.g. ready shortly after start)
+    if (status.state === 'ready') void autoStart.check();
   });
 
   handleTrusted(StreamingIpcChannel.getStatus, (args) => {
@@ -401,7 +444,8 @@ function createVirtualDrive(
   accounts: AccountManager,
   agent: AgentManager,
   cache: CacheCoordinator,
-  streaming: StreamingSettingsStore
+  streaming: StreamingSettingsStore,
+  settings: DriveSettings
 ): VirtualDriveCoordinator {
   const config = resolveVfsConfig({
     env: process.env,
@@ -446,7 +490,7 @@ function createVirtualDrive(
     currentUserId: () => profileId,
     hasConnectedAccounts: async () => accounts.mountAccounts().length > 0,
     driveLetterInUse: (letter) => existsSync(`${letter}:\\`),
-    settings: new DriveSettings(join(app.getPath('userData'), 'virtual-drive.json')),
+    settings,
     classifyError: (error) => (error instanceof AgentUnavailableError ? 'agent-unavailable' : 'unknown')
   });
 }
@@ -501,6 +545,11 @@ if (!app.requestSingleInstanceLock()) {
   void app.whenReady().then(() => {
     hardenWebContents();
     const userData = app.getPath('userData');
+    // Batch UI-2: start with the theme the user chose last time, and the window where they left it.
+    appearanceSettings = new AppearanceSettings(join(userData, 'appearance.json'));
+    nativeTheme.themeSource = appearanceSettings.loadSync();
+    nativeTheme.on('updated', () => mainWindow?.setBackgroundColor(windowBackground(nativeTheme.shouldUseDarkColors)));
+    windowStateStore = new WindowStateStore(join(userData, 'window-state.json'));
     cacheDefaultRoot = defaultCacheRoot(process.env['LOCALAPPDATA'], userData);
     cacheSettings = new CacheSettings(join(userData, 'cache-settings.json'));
     const cacheKeys = new CacheKeyStore(safeStorage, join(userData, 'cache-keys'));
@@ -518,9 +567,16 @@ if (!app.requestSingleInstanceLock()) {
       post: (path, body, timeoutMs) => agentForStreaming.post(path, body, timeoutMs),
       status: async () => (await agentForStreaming.get('/local/v1/vfs/status', 2_000)).body
     });
-    const virtualDrive = createVirtualDrive(accounts, agent, cache, streaming);
+    const driveSettings = new DriveSettings(join(userData, 'virtual-drive.json'));
+    const virtualDrive = createVirtualDrive(accounts, agent, cache, streaming, driveSettings);
     drive = virtualDrive;
     void virtualDrive.init();
+    const autoStart = new DriveAutoStart({
+      enabled: () => driveSettings.loadAutoStart(),
+      state: async () => (await virtualDrive.status()).state,
+      mount: () => virtualDrive.mount(),
+      now: () => Date.now()
+    });
     const storage = createStorageManager(accounts, reads, () => virtualDrive.teardown());
     const profileFile = join(userData, 'profile.json');
     // Batch 15: "Remove all accounts from this PC" (local only; replaces the old logout).
@@ -541,7 +597,7 @@ if (!app.requestSingleInstanceLock()) {
       virtualDrive.refresh();
       return { ok: true, value };
     };
-    registerIpc(storage, agent, reads, cache, virtualDrive, streaming);
+    registerIpc(storage, agent, reads, cache, virtualDrive, streaming, driveSettings, autoStart);
     mainWindow = createMainWindow();
     // Local profile, cache settings and stored accounts (no sign-in, no backend), then the agent
     // (it gets the cache folder at launch), then the cleanup of files from earlier versions.
@@ -553,6 +609,7 @@ if (!app.requestSingleInstanceLock()) {
       cache.noteUser(profileId);
       await accounts.init().catch(() => undefined);
       virtualDrive.refresh();
+      void autoStart.check(); // turns the drive on if the user chose that and everything is ready
       await runLegacyCleanup().catch(() => undefined);
     })();
 

@@ -1,3 +1,4 @@
+import { isThemeSource, type ThemeSource } from '../shared/appearance';
 import { isValidStreamingSettings, type StreamingSettingsView } from '../shared/streaming';
 import { isAllowedDriveLetter } from '../shared/vfs';
 import { MAX_CACHE_BUDGET } from '../shared/cache';
@@ -143,6 +144,22 @@ export function parseFileMetadataPayload(channel: string, args: unknown[]): { ac
 }
 
 /** Exactly `[{ letter: "D".."Z" }]` (Batch 8 virtual drive). */
+/** Exactly `[{ enabled: boolean }]` (Batch UI-2: turn the drive on when HyperDrive starts). */
+export function parseAutoStartPayload(channel: string, args: unknown[]): { enabled: boolean } {
+  const payload = singleObject(channel, args, ['enabled']);
+  const enabled = payload['enabled'];
+  if (typeof enabled !== 'boolean') throw new InvalidIpcPayloadError(channel);
+  return { enabled };
+}
+
+/** Exactly `[{ theme: 'system' | 'light' | 'dark' }]` (Batch UI-2). */
+export function parseThemePayload(channel: string, args: unknown[]): { theme: ThemeSource } {
+  const payload = singleObject(channel, args, ['theme']);
+  const theme = payload['theme'];
+  if (!isThemeSource(theme)) throw new InvalidIpcPayloadError(channel);
+  return { theme };
+}
+
 export function parseDriveLetterPayload(channel: string, args: unknown[]): { letter: string } {
   const payload = singleObject(channel, args, ['letter']);
   const letter = payload['letter'];
