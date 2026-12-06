@@ -74,7 +74,7 @@ As ADR 0011 (no conflicts found). Details: [cache.md](cache.md#settings-location
 - **Not executed:** the Settings screen with the live app, a real full disk, a real folder change on
   a mounted drive, Remove all with real accounts (manual checklist; needs live sign-in first).
 
-## Batch 14: app sign-in integration, model C (2026-12-01, merged as PR #14; live sign-in not verified)
+## Batch 14: app sign-in integration, model C (2026-12-01, merged as PR #14; live connect + open passed 2026-12-01, see [sign-in.md](sign-in.md#live-results))
 
 Owner choices before coding (all as ADR 0010 / the standing rules): 1a (include the agent's provider
 listing so the app works without the backend), 2a (code exchange and DPAPI storage in the main

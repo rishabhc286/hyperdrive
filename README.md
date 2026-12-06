@@ -25,7 +25,8 @@ to be downloaded in full first.
 > **Batch 15 (in review):** cache controls in Settings (size, Off, folder, Clear, low-disk pause) and
 > "Remove all accounts from this PC"; see [docs/cache.md](docs/cache.md#settings-location-and-cleanup-batch-15).
 >
-> **Batch 14 (merged; live sign-in not verified yet):** the app now connects Google Drive and Dropbox **itself**. There is no
+> **Batch 14 (merged; connecting Google Drive and Dropbox, mounting H: and opening files passed live on 2026-12-01,
+> owner-reported; Disconnect, revoke and 7-day expiry not run live yet):** the app now connects Google Drive and Dropbox **itself**. There is no
 > HyperDrive sign-in and no backend; see [docs/sign-in.md](docs/sign-in.md) for setup and the live
 > test checklist. The backend below is kept but **unsupported** ([backend/README.md](backend/README.md)).
 > Older sections of this README still describe the self-hosted design.
