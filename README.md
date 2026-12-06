@@ -321,7 +321,7 @@ HyperDrive is free software, licensed under the **GNU General Public License v3.
 - **WinFsp:** the virtual drive links WinFsp's DLL, which is licensed under GPLv3 with a FLOSS
   exception; WinFsp is installed separately and not redistributed. nlohmann/json (MIT) is used by
   the VFS ([vfs/README.md](vfs/README.md#third-party-components)). The proposed installer
-  (roadmap Batch 17) would bundle the WinFsp installer. Whether its license allows that must be
+  (roadmap Batch 18) would bundle the WinFsp installer. Whether its license allows that must be
   checked before that batch: **not verified yet**.
 - **Released app vs. this repository:** the planned public release is the desktop app (desktop,
   agent, virtual drive) under the same GPL-3.0-only license. The self-hosted backend stays in this

@@ -6,6 +6,7 @@
 import type { AgentApi } from './agent';
 import type { AppearanceApi } from './appearance';
 import type { CacheApi } from './cache';
+import type { DiagnosticsApi } from './diagnostics';
 import type { VirtualDriveApi } from './vfs';
 import type { StreamingApi } from './streaming';
 import type { StorageApi } from './storage';
@@ -18,4 +19,6 @@ export interface HyperdriveApi {
   readonly streaming: StreamingApi;
   /** Batch UI-2: theme for the title bar and window background. */
   readonly appearance: AppearanceApi;
+  /** Batch 17: detailed-logging setting, copy the redacted log, open the logs folder. */
+  readonly diagnostics: DiagnosticsApi;
 }

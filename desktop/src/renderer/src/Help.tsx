@@ -1,4 +1,6 @@
 import type { ReactNode } from 'react';
+import type { DiagnosticsApi } from '../../shared/diagnostics';
+import { ReportProblemCard } from './SupportLog';
 
 /**
  * Help (Batch UI-1): plain answers to the questions people ask most. Facts only: everything here
@@ -108,6 +110,10 @@ export const HELP: readonly Question[] = [
           <li>
             Settings such as the drive letter and cache size: <code>%APPDATA%\HyperDrive</code>.
           </li>
+          <li>
+            The log (for troubleshooting, without sign-in codes or file names): <code>%APPDATA%\HyperDrive\logs</code>, at
+            most about 20 MB.
+          </li>
         </ul>
         <GoButton to="settings" label="Go to Settings" go={go} />
       </>
@@ -151,7 +157,7 @@ export const HELP: readonly Question[] = [
         </ol>
         <p>
           When you report a problem, open <strong>Show details</strong> on the message and include the short code and time
-          it shows. Never share passwords or codes from your browser.
+          it shows, and use <strong>Copy log for support</strong> below. Never share passwords or codes from your browser.
         </p>
         <GoButton to="home" label="Go to Home" go={go} />
       </>
@@ -159,7 +165,13 @@ export const HELP: readonly Question[] = [
   }
 ];
 
-export function Help({ onNavigate }: { onNavigate: (target: HelpTarget) => void }) {
+export function Help({
+  onNavigate,
+  diagnostics
+}: {
+  onNavigate: (target: HelpTarget) => void;
+  diagnostics?: DiagnosticsApi | undefined;
+}) {
   return (
     <section aria-labelledby="help-title">
       <h1 id="help-title">Help</h1>
@@ -172,6 +184,7 @@ export function Help({ onNavigate }: { onNavigate: (target: HelpTarget) => void 
           </details>
         ))}
       </div>
+      <ReportProblemCard diagnostics={diagnostics} />
     </section>
   );
 }

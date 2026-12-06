@@ -46,6 +46,15 @@ class BootstrapTest {
         assertThat(chosen.dataDir()).isEqualTo(temp.resolve("agent"));
     }
 
+    @Test
+    void theParentProcessIdIsOptional() throws Exception {
+        String secret = AgentHarness.newSecret();
+        assertThat(Bootstrap.parse(AgentHarness.bootstrapJson(secret, temp.resolve("agent"))).parentPid()).isZero();
+        Bootstrap watched = Bootstrap.parse("{\"protocolVersion\":1,\"secret\":\"" + secret + "\",\"dataDir\":" + dir()
+                + ",\"parentPid\":4294967295}");
+        assertThat(watched.parentPid()).isEqualTo(4294967295L);
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {
         "not json",
@@ -60,7 +69,11 @@ class BootstrapTest {
         "{\"protocolVersion\":\"1\",\"secret\":\"SECRET\",\"dataDir\":DIR}",
         "{\"protocolVersion\":1,\"secret\":\"SECRET\",\"dataDir\":DIR,\"cacheDir\":\"relative/cache\"}",
         "{\"protocolVersion\":1,\"secret\":\"SECRET\",\"dataDir\":DIR,\"cacheDir\":\"\"}",
-        "{\"protocolVersion\":1,\"secret\":\"SECRET\",\"dataDir\":DIR,\"cacheDir\":7}"
+        "{\"protocolVersion\":1,\"secret\":\"SECRET\",\"dataDir\":DIR,\"cacheDir\":7}",
+        "{\"protocolVersion\":1,\"secret\":\"SECRET\",\"dataDir\":DIR,\"parentPid\":0}",
+        "{\"protocolVersion\":1,\"secret\":\"SECRET\",\"dataDir\":DIR,\"parentPid\":-4}",
+        "{\"protocolVersion\":1,\"secret\":\"SECRET\",\"dataDir\":DIR,\"parentPid\":\"1234\"}",
+        "{\"protocolVersion\":1,\"secret\":\"SECRET\",\"dataDir\":DIR,\"parentPid\":4294967296}"
     })
     void malformedBootstrapIsRejected(String template) {
         String line = template.replace("DIR", dir()).replace("SECRET", AgentHarness.newSecret());

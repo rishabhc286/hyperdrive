@@ -342,9 +342,15 @@ Windows users and offline disk access, **not** against software running as the s
 - **Opening a file can cause downloads:** other software (for example real-time antivirus) may read
   a file when it is opened; those reads reach the provider like any other.
 
-- **Agent orphans:** an agent that hangs without reading stdin, after Electron has died, isn't
-  cleaned up automatically. There's no Windows Job Object yet; the data-directory lock then makes
-  a new agent report `data-dir-locked`.
+- **Agent orphans:** closed in Batch 17. The agent watches the app's process (`parentPid` in the
+  bootstrap) and stops when it exits; a stop that hangs for 15 s ends the agent's process. Tested
+  with a real separate parent process (`ParentWatchTest`; control: fails without the watch). Not a
+  Windows Job Object: a process that is itself frozen by the OS can't watch anything, but then it
+  also holds no network or provider activity.
+- **Local log (Batch 17):** one redacted log file per Windows user, readable by that user (like the
+  rest of `%APPDATA%`). Lines are filtered for tokens, codes, emails, paths and long opaque values
+  before writing and again before copying; nothing is uploaded. See
+  [ADR 0013](adr/0013-local-diagnostics-log.md).
 
 - **Live sign-in only partly verified:** connecting Google Drive and Dropbox from the app, mounting H: and opening
   files passed live on 2026-12-01 (owner-reported; [sign-in.md](sign-in.md#live-results)). Disconnect, Dropbox revoke,

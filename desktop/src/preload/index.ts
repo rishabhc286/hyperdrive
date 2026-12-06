@@ -5,6 +5,7 @@ import { StreamingIpcChannel, type StreamingApi } from '../shared/streaming';
 import { VirtualDriveIpcChannel, type VirtualDriveApi, type VirtualDriveStatus } from '../shared/vfs';
 import type { HyperdriveApi } from '../shared/api';
 import { AppearanceIpcChannel, type AppearanceApi } from '../shared/appearance';
+import { DiagnosticsIpcChannel, type DiagnosticsApi } from '../shared/diagnostics';
 import { StorageIpcChannel, type StorageApi } from '../shared/storage';
 
 // Narrow, purpose-built API. Raw ipcRenderer is never exposed, no method accepts a URL, and no
@@ -102,13 +103,22 @@ const appearance: AppearanceApi = {
   setTheme: (input) => ipcRenderer.invoke(AppearanceIpcChannel.setTheme, { theme: String(input.theme) })
 };
 
+// Batch 17: no log text or path crosses the bridge; main copies to the clipboard and opens the folder.
+const diagnostics: DiagnosticsApi = {
+  getStatus: () => ipcRenderer.invoke(DiagnosticsIpcChannel.getStatus),
+  setDebugLogging: (input) => ipcRenderer.invoke(DiagnosticsIpcChannel.setDebugLogging, { enabled: input.enabled === true }),
+  copyLogForSupport: () => ipcRenderer.invoke(DiagnosticsIpcChannel.copyLog),
+  openLogsFolder: () => ipcRenderer.invoke(DiagnosticsIpcChannel.openLogsFolder)
+};
+
 const api: HyperdriveApi = {
   storage,
   agent,
   cache,
   vfs,
   streaming,
-  appearance
+  appearance,
+  diagnostics
 };
 
 contextBridge.exposeInMainWorld('hyperdrive', api);

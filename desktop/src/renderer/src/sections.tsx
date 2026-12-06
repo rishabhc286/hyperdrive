@@ -13,6 +13,8 @@ import { accountChip, CloudAccounts, connectionBusy, ConnectButtons, ConnectionN
 import { FilesBrowser } from './FilesBrowser';
 import { Problem } from './Problem';
 import { Help } from './Help';
+import { DetailedLoggingCard } from './SupportLog';
+import type { DiagnosticsApi } from '../../shared/diagnostics';
 import { ProviderIcon } from './ProviderIcon';
 import { accountLabel, providerName } from './storage-format';
 import { clickOrigin, type ThemeChoice } from './theme';
@@ -41,6 +43,7 @@ interface SectionViewProps {
   readonly cache: CacheApi;
   readonly streaming: StreamingApi;
   readonly vfs: VirtualDriveApi;
+  readonly diagnostics?: DiagnosticsApi | undefined;
   readonly drive: DriveStatusState;
   readonly theme: ThemeControl;
   readonly accounts: AccountsState;
@@ -84,7 +87,7 @@ export function SectionView(props: SectionViewProps) {
     case 'settings':
       return <Settings {...props} />;
     case 'help':
-      return <Help onNavigate={props.onNavigate} />;
+      return <Help onNavigate={props.onNavigate} diagnostics={props.diagnostics} />;
   }
 }
 
@@ -276,6 +279,7 @@ function Settings(props: SectionViewProps) {
             Details for troubleshooting and testing. You don’t need to change anything here for normal use.
           </p>
           <StreamingSettingsPanel streaming={streaming} />
+          <DetailedLoggingCard diagnostics={props.diagnostics} />
           <AgentStatusCard status={agentStatus} restarting={props.agentRestarting} onRestart={props.onRestartAgent} />
           <h2 className="subheading">Performance</h2>
           <p className="muted small">

@@ -49,6 +49,8 @@ import tools.jackson.databind.json.JsonMapper;
  *       stdout carries nothing else; logs go to stderr.</li>
  *   <li>Keep reading stdin as the parent-lifetime control channel: {@code {"type":"shutdown"}} or
  *       end-of-stream (the owning desktop process went away) triggers a graceful shutdown.</li>
+ *   <li>Batch 17: if the bootstrap names the desktop's process id, its exit also stops the agent, and a
+ *       stop that hangs ends the process ({@link ParentWatch}).</li>
  * </ol>
  */
 public final class Agent {
@@ -57,6 +59,8 @@ public final class Agent {
     public static final int EXIT_BOOTSTRAP = 2;
     public static final int EXIT_DATA_DIR = 3;
     public static final int EXIT_SERVER = 4;
+    /** Batch 17: ended by {@link ParentWatch} because the desktop app was gone and the agent was stuck. */
+    public static final int EXIT_PARENT_GONE = 5;
 
     private static final int MAX_CONTROL_LINE = 1024;
     /** Backstop for the JDK server's request/response time; above every handler's own bound. */
@@ -92,6 +96,9 @@ public final class Agent {
     /** Batch 14 (model C): folder listings and file metadata straight from the providers. */
     private ProviderMetadata providerMetadata;
     private final java.util.concurrent.Semaphore filePermits = new java.util.concurrent.Semaphore(4);
+    /** Batch 17 parent watch: how long a stop may take after the app exited, then the process ends. */
+    private volatile Duration parentGrace = ParentWatch.DEFAULT_GRACE;
+    private volatile Runnable halt = () -> Runtime.getRuntime().halt(EXIT_PARENT_GONE);
 
     public Agent(InputStream stdin, PrintStream stdout, PrintStream stderr, Clock clock, Duration bootstrapTimeout) {
         this(stdin, stdout, stderr, clock, bootstrapTimeout, ProviderEndpoints.PRODUCTION, d -> Thread.sleep(d),
@@ -113,6 +120,12 @@ public final class Agent {
         this.credentials = new CredentialRegistry(clock);
         this.mounts = new MountRegistry(clock);
         this.metadataSource = new BackendMetadataClient(Duration.ofSeconds(5), Duration.ofSeconds(20), clock);
+    }
+
+    /** In-process tests only: the parent-watch grace period and what "end the process" does. */
+    void useParentWatch(Duration grace, Runnable onStuck) {
+        this.parentGrace = grace;
+        this.halt = onStuck;
     }
 
     /** In-process tests only: a fake backend metadata source. */
@@ -222,6 +235,11 @@ public final class Agent {
             }
             port = server.port();
             startControlChannel();
+            if (bootstrap.parentPid() > 0) {
+                // Batch 17: a stuck agent must not outlive the desktop app (stdin EOF covers the healthy case).
+                ParentWatch.start(ParentWatch.exitOf(bootstrap.parentPid()), this::requestShutdown, stopped::get,
+                        parentGrace, halt, log);
+            }
             Runtime.getRuntime().addShutdownHook(new Thread(() -> requestShutdown("jvm_shutdown"), "agent-shutdown-hook"));
 
             Map<String, Object> ready = new LinkedHashMap<>();

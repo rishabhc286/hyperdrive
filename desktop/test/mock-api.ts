@@ -7,6 +7,7 @@ import type { HyperdriveApi } from '../src/shared/api';
 import type { StorageApi } from '../src/shared/storage';
 import type { AgentApi, AgentStatus } from '../src/shared/agent';
 import type { AppearanceApi } from '../src/shared/appearance';
+import type { DiagnosticsApi } from '../src/shared/diagnostics';
 
 /** A fake preload bridge (Batch 14: no HyperDrive sign-in and no backend health). */
 export function createMockApi() {
@@ -16,6 +17,7 @@ export function createMockApi() {
   const vfs = createMockVfs();
   const streaming = createMockStreaming();
   const appearance = { setTheme: vi.fn<AppearanceApi['setTheme']>(() => Promise.resolve(null)) };
+  const diagnostics = createMockDiagnostics();
 
   const api: HyperdriveApi = {
     storage,
@@ -23,10 +25,24 @@ export function createMockApi() {
     cache,
     vfs: vfs.api,
     streaming,
-    appearance
+    appearance,
+    diagnostics
   };
 
-  return { api, storage, agent, cache, vfs, streaming, appearance };
+  return { api, storage, agent, cache, vfs, streaming, appearance, diagnostics };
+}
+
+/** Batch 17: fake diagnostics bridge (no log text ever reaches the renderer). */
+export function createMockDiagnostics() {
+  let debugLogging = false;
+  return {
+    getStatus: vi.fn<DiagnosticsApi['getStatus']>(() => Promise.resolve({ debugLogging, debugActive: false })),
+    setDebugLogging: vi.fn<DiagnosticsApi['setDebugLogging']>((input) =>
+      Promise.resolve({ debugLogging: (debugLogging = input.enabled), debugActive: false })
+    ),
+    copyLogForSupport: vi.fn<DiagnosticsApi['copyLogForSupport']>(() => Promise.resolve({ ok: true, value: { lines: 42 } })),
+    openLogsFolder: vi.fn<DiagnosticsApi['openLogsFolder']>(() => Promise.resolve({ ok: true, value: null }))
+  };
 }
 
 /** Fake storage bridge; every method resolves with an empty success unless a test overrides it. */

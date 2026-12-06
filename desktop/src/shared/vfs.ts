@@ -32,6 +32,8 @@ export type VirtualDriveError =
   | 'session-expired'
   | 'mount-failed'
   | 'winfsp-runtime-missing'
+  /** Batch 17: WinFsp is installed but Windows didn't let its driver create the drive (blocked or not started). */
+  | 'winfsp-driver-unavailable'
   | 'unknown';
 
 /** The most recent problem reading content through the drive, in user terms (agent codes mapped in main). */

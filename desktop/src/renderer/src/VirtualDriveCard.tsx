@@ -29,6 +29,8 @@ export const ERROR_MESSAGES: Record<VirtualDriveError, string> = {
   'session-expired': 'HyperDrive lost access to a cloud account. Reconnect it on the Accounts screen, then turn the drive on again.',
   'mount-failed': 'Windows didn’t accept the drive. Check that WinFsp is installed, then try again.',
   'winfsp-runtime-missing': 'Part of WinFsp is missing. Reinstall WinFsp from winfsp.dev, then restart HyperDrive.',
+  'winfsp-driver-unavailable':
+    'Windows didn’t let WinFsp create the drive. Restart Windows and try again. On a work or school PC, drivers may be blocked: ask your administrator to allow WinFsp. Your files in the cloud aren’t affected.',
   unknown: 'Something went wrong with the drive. Try turning it on again.'
 };
 

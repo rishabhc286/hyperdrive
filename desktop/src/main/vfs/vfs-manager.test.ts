@@ -111,6 +111,14 @@ describe('VfsManager', () => {
     await expect(p).rejects.toMatchObject({ code: 'drive-letter-in-use' });
   });
 
+  it('reports a blocked or stopped WinFsp driver (volume creation refused) as its own problem (Batch 17)', async () => {
+    const t = setup();
+    const p = t.manager.mount(REQUEST);
+    t.child.say({ event: 'started', protocolVersion: 1 });
+    t.child.say({ event: 'failed', code: 'volume-create-failed' });
+    await expect(p).rejects.toMatchObject({ code: 'winfsp-driver-unavailable' });
+  });
+
   it('times out a startup that never confirms the mount', async () => {
     const t = setup({ startupTimeoutMs: 30 });
     const p = t.manager.mount(REQUEST);
