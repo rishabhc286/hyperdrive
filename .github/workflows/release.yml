@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Tag-triggered release build (vX.Y.Z). Produces the artifacts that exist today (no installer: that is
-# Batch 13), SHA-256 checksums, CycloneDX SBOMs and build-provenance attestations, and creates a DRAFT
-# GitHub release. Publishing stays manual. Artifacts are UNSIGNED (see the signing gate).
+# Tag-triggered release build (vX.Y.Z). Produces the Windows installer (Batch 18, installer.yml, smoke-tested
+# on a clean runner) and the component artifacts, SHA-256 checksums, CycloneDX SBOMs and build-provenance
+# attestations, and creates a DRAFT GitHub release. Publishing stays manual. Artifacts are UNSIGNED (see the
+# signing gate).
 name: Release
 
 on:
@@ -30,7 +31,7 @@ jobs:
       - run: node tools/check-release-version.mjs "$GITHUB_REF_NAME"
 
   signing-gate:
-    name: Code signing (PLACEHOLDER — not implemented until Batch 13)
+    name: Code signing (signing-ready, disabled; see docs/installer.md)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -44,7 +45,7 @@ jobs:
             exit 1
           fi
           if [ "$SIGNING_REQUIRED" = "true" ]; then
-            echo "::error::Signing is marked required, but no signing step exists yet (Batch 13)"
+            echo "::error::Signing is marked required, but the signing step is not enabled yet (docs/installer.md)"
             exit 1
           fi
           echo "Signing is not required (repository variable SIGNING_REQUIRED != true): artifacts stay UNSIGNED."
@@ -191,9 +192,18 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  # The only build that embeds the Google client secret (ADR 0010), from the repository secret.
+  installer:
+    needs: [version-gate, signing-gate]
+    uses: ./.github/workflows/installer.yml
+    with:
+      release: true
+    secrets:
+      HYPERDRIVE_GOOGLE_CLIENT_SECRET: ${{ secrets.HYPERDRIVE_GOOGLE_CLIENT_SECRET }}
+
   draft-release:
     name: Checksums, attestations, DRAFT release
-    needs: [backend, agent, desktop, vfs]
+    needs: [backend, agent, desktop, vfs, installer]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -218,7 +228,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           cat > notes.md <<'EOF'
-          Development build artifacts. **UNSIGNED. No installer** (Batch 13).
+          Development build. **UNSIGNED**: Windows SmartScreen will warn ("More info" → "Run anyway").
+          Install with HyperDrive-Setup-<version>.exe (Windows 10/11 x64; installs WinFsp if needed, one UAC prompt).
           Verify downloads against SHA256SUMS.txt; provenance: `gh attestation verify <file> --repo <owner>/<repo>`.
           The desktop zip is the Electron build output, not a standalone app.
           EOF

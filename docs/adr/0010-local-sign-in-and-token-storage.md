@@ -158,6 +158,39 @@ There is no HyperDrive sign-in, so "logout" becomes **Remove all accounts from t
 
 Nothing else secret ships. The `.env` / dev-env secrets of the self-hosted backend are not used.
 
+#### Where the Google client secret comes from (owner decision 2026-12-06, Batch 18)
+
+**The secret is embedded in release builds.** Only the release workflow (`release.yml` on a `v*` tag, which
+calls `installer.yml` with `release: true`) puts it in an installer. It comes from the GitHub repository
+**secret** `HYPERDRIVE_GOOGLE_CLIENT_SECRET` (not a variable). It never goes in the repository, a committed
+or shared file, PR/CI builds or local installer builds. The client ids come from the repository variables
+`HYPERDRIVE_GOOGLE_CLIENT_ID` and `HYPERDRIVE_DROPBOX_APP_KEY`.
+
+Why:
+- **Google requires it.** For this Desktop-app client, Google's token endpoint refused the code exchange
+  without the secret ("client_secret is missing", live 2026-12-01). Without it, released apps can't connect
+  Google Drive at all.
+- **Google says it isn't confidential for installed apps.** Desktop apps "are public clients and cannot keep
+  secrets confidential" (G1), and the installed-app secret "is obviously not treated as a secret" (G2).
+  Anyone who has the installer can extract it; that can't be prevented. Its protection comes from elsewhere:
+  - loopback redirect: a copycat needs code on the user's PC;
+  - PKCE on the code exchange;
+  - the user's own consent screen;
+  - tokens stay on the PC (DPAPI).
+- **Keeping it out of the repository still matters.** Its value can't leak through the source, forks or
+  secret scanners (GitGuardian/the repo scan would flag it). A rotation is then a change to one repository
+  secret plus a new release, with no commit. And only one reviewed path produces builds that carry it.
+
+How it's enforced: `desktop/scripts/installer/no-google-secret.mjs` runs in `prepare.mjs` and as
+electron-builder's `beforePack` hook. It **fails any build that contains a Google client secret** unless it is
+the release workflow in GitHub Actions on a `v*` tag (`HYPERDRIVE_RELEASE_BUILD=true`, `GITHUB_ACTIONS=true`,
+`GITHUB_REF=refs/tags/v*`; tested in `no-google-secret.test.mjs`). In release builds, the release job checks
+that the ids and the secret are present (format only, never printed) before building. The secret reaches only
+the desktop build step, as an environment variable. Development keeps the secret only in the git-ignored
+`desktop/.env.local` for `npm run dev`. Local installer builds set
+`MAIN_VITE_HYPERDRIVE_GOOGLE_CLIENT_SECRET=unset` and can't connect Google Drive.
+This check prevents accidents; it isn't a security boundary: the secret is not confidential once released.
+
 ### 6. Abuse and quota risk
 
 - **Impersonation:** anyone can copy the client id and key and build an app that shows

@@ -58,7 +58,7 @@ node vfs\tests\content-mount-check.mjs agent vfs\build\hyperdrive-vfs.exe
 
 | Component | Use | License |
 | --- | --- | --- |
-| [WinFsp](https://winfsp.dev) 2.1 (2025 release; tested) | Headers/import library at build time; runtime DLL and driver installed separately by the user | GPLv3 with a FLOSS exception |
+| [WinFsp](https://github.com/winfsp/winfsp) 2.1 (2025 release; tested) — WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos | Headers/import library at build time; runtime DLL and driver installed by the HyperDrive installer's bundled, unmodified WinFsp MSI (Batch 18) or by the user | GPLv3 with a FLOSS exception |
 | [nlohmann/json](https://github.com/nlohmann/json) 3.11.3 | JSON parsing (header-only; fetched by CMake, pinned by SHA-256) | MIT |
 | Windows SDK (WinHTTP, Win32) and MSVC runtime | System APIs | Microsoft system libraries |
 

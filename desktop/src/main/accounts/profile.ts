@@ -15,13 +15,18 @@ export async function loadOrCreateProfileId(
   fs: FsLike = fsPromises,
   newId: () => string = randomUUID
 ): Promise<string> {
+  return (await readProfileId(filePath, fs)) ?? replaceProfileId(filePath, fs, newId);
+}
+
+/** The stored profile id, or null when missing or unreadable (never creates one; Batch 18 uninstall). */
+export async function readProfileId(filePath: string, fs: Pick<FsLike, 'readFile'> = fsPromises): Promise<string | null> {
   try {
     const parsed = JSON.parse(await fs.readFile(filePath, 'utf8')) as { v?: unknown; id?: unknown };
     if (parsed.v === 1 && typeof parsed.id === 'string' && UUID.test(parsed.id)) return parsed.id;
   } catch {
-    // missing or unreadable: create a new one
+    // missing or unreadable
   }
-  return replaceProfileId(filePath, fs, newId);
+  return null;
 }
 
 /** Batch 15, "Remove all accounts": a new random profile id, so nothing of the old one is reused. */

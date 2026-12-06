@@ -30,6 +30,7 @@ import { CacheKeyStore } from './storage/cache-key-store';
 import { CacheSettings } from './storage/cache-settings';
 import { cacheRootFor, checkCacheFolder, defaultCacheRoot, sweepCacheRoot, windowsDriveInfo } from './storage/cache-folder';
 import { cleanupLegacyFiles, describeLegacyCleanup } from './storage/legacy-cleanup';
+import { parseUninstallArgs, runUninstallCleanup } from './uninstall/uninstall-cleanup';
 import { removeAllLocalData } from './local-data-reset';
 import { CacheIpcChannel } from '../shared/cache';
 import { AccountManager } from './accounts/account-manager';
@@ -476,6 +477,7 @@ function createVirtualDrive(
     arch: process.arch,
     isPackaged: app.isPackaged,
     appPath: app.getAppPath(),
+    resourcesPath: app.isPackaged ? process.resourcesPath : undefined,
     fileExists: isFile
   });
   const vfs =
@@ -536,6 +538,7 @@ function createAgentManager(debugLogging: boolean): AgentManager {
       platform: process.platform,
       isPackaged: app.isPackaged,
       appPath: app.getAppPath(),
+      resourcesPath: app.isPackaged ? process.resourcesPath : undefined,
       userData: app.getPath('userData'),
       fileExists: isFile
     }),
@@ -653,7 +656,18 @@ function logStatusChanges(drive: VirtualDriveCoordinator, accounts: AccountManag
 /** Set by logStatusChanges; called whenever the account manager reports a change. */
 let accountsChangedHook: () => void = () => undefined;
 
-if (!app.requestSingleInstanceLock()) {
+const uninstallCleanup = parseUninstallArgs(process.argv);
+if (uninstallCleanup) {
+  // Batch 18: started by the uninstaller (no window, no agent, no drive, no network). Exit code 0 =
+  // done, 1 = something could not be removed; the uninstaller goes on either way.
+  void runUninstallCleanup({
+    userData: app.getPath('userData'),
+    localAppData: process.env['LOCALAPPDATA'],
+    deleteCache: uninstallCleanup.deleteCache
+  })
+    .then((report) => app.exit(report.failed > 0 ? 1 : 0))
+    .catch(() => app.exit(1));
+} else if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on('second-instance', () => {

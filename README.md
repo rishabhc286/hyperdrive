@@ -158,13 +158,14 @@ Design and security details: [docs/authentication.md](docs/authentication.md) ·
 - Prefetching, playback/media preview, full-file downloads and throughput metrics. Reads happen
   only through the Verify file read diagnostic.
 - Persistent caching of Google Drive content: no version-pinned ranged reads (see ADR 0003).
-- Reading file contents through the virtual drive, drive auto-mount, and a bundled VFS/installer.
-- Agent packaging: no bundled Java runtime and no installer. Development uses your JDK 21+.
+- A released installer: Batch 18 builds an **unsigned** `HyperDrive-Setup-<version>.exe` (bundled Java
+  runtime, drive program and WinFsp; see [docs/installer.md](docs/installer.md)), but nothing has been
+  released yet. Development still uses your JDK 21+.
 - Google OAuth verification: `drive.readonly` is a restricted scope. HyperDrive is unverified
   and runs in Google's Testing mode, with at most 100 test users and a 7-day authorization expiry.
   See [docs/google-drive.md](docs/google-drive.md).
 - Username editing, and a device list or "sign out everywhere".
-- Installer/packaging, and production deployment hardening (proxy/HTTPS support).
+- Code signing, auto-update, and production deployment hardening of the (unsupported) backend.
 
 ## Prerequisites
 
@@ -318,11 +319,14 @@ HyperDrive is free software, licensed under the **GNU General Public License v3.
 
 - **Your rights:** you may use, study, share and modify it. If you distribute modified versions,
   you must make their source available under the same license.
-- **WinFsp:** the virtual drive links WinFsp's DLL, which is licensed under GPLv3 with a FLOSS
-  exception; WinFsp is installed separately and not redistributed. nlohmann/json (MIT) is used by
-  the VFS ([vfs/README.md](vfs/README.md#third-party-components)). The proposed installer
-  (roadmap Batch 18) would bundle the WinFsp installer. Whether its license allows that must be
-  checked before that batch: **not verified yet**.
+- **WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos**
+  (<https://github.com/winfsp/winfsp>): the virtual drive links WinFsp's DLL, licensed under GPLv3
+  with a FLOSS exception. The Windows installer (Batch 18) ships the **unmodified** WinFsp 2.1 MSI,
+  which that exception allows for free software like HyperDrive, on condition that this notice and
+  link appear in the app (Help → About HyperDrive) and its documentation (checked 2026-12-06 against
+  WinFsp's `License.txt`; [ADR 0014](docs/adr/0014-windows-installer.md)). nlohmann/json (MIT) is
+  used by the VFS ([vfs/README.md](vfs/README.md#third-party-components)). All notices of bundled
+  components ship in the installer (`resources\licenses`).
 - **Released app vs. this repository:** the planned public release is the desktop app (desktop,
   agent, virtual drive) under the same GPL-3.0-only license. The self-hosted backend stays in this
   repository under the same license but isn't part of the release

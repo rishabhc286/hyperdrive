@@ -10,7 +10,7 @@ const LETTERS = 'DEFGHIJKLMNOPQRSTUVWXYZ'.split('');
 export const PREREQUISITE_MESSAGES: Record<NonNullable<VirtualDriveStatus['prerequisite']>, string> = {
   'unsupported-platform': 'The drive works on 64-bit Windows only.',
   'winfsp-missing':
-    'HyperDrive needs WinFsp, a free Windows component, to create the drive. WinFsp isn’t installed: install it from winfsp.dev, then restart HyperDrive.',
+    'HyperDrive needs WinFsp, a free Windows component, to create the drive. WinFsp isn’t installed: run the HyperDrive installer again (it installs WinFsp) or install it from winfsp.dev, then restart HyperDrive.',
   'vfs-missing': 'The drive program is missing from this copy of HyperDrive. Reinstall HyperDrive (developers: build it with vfs\\build.cmd).',
   'agent-unavailable': 'HyperDrive’s background service isn’t running. Restart HyperDrive, or restart the service under Settings → Advanced.'
 };
@@ -28,7 +28,8 @@ export const ERROR_MESSAGES: Record<VirtualDriveError, string> = {
   'backend-unreachable': 'HyperDrive couldn’t reach a service it needs. Check your internet connection and try again.',
   'session-expired': 'HyperDrive lost access to a cloud account. Reconnect it on the Accounts screen, then turn the drive on again.',
   'mount-failed': 'Windows didn’t accept the drive. Check that WinFsp is installed, then try again.',
-  'winfsp-runtime-missing': 'Part of WinFsp is missing. Reinstall WinFsp from winfsp.dev, then restart HyperDrive.',
+  'winfsp-runtime-missing':
+    'Part of WinFsp is missing. Run the HyperDrive installer again (it installs WinFsp) or reinstall WinFsp from winfsp.dev, then restart HyperDrive.',
   'winfsp-driver-unavailable':
     'Windows didn’t let WinFsp create the drive. Restart Windows and try again. On a work or school PC, drivers may be blocked: ask your administrator to allow WinFsp. Your files in the cloud aren’t affected.',
   unknown: 'Something went wrong with the drive. Try turning it on again.'

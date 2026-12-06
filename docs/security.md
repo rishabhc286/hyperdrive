@@ -7,7 +7,8 @@ What the code does today, and what it deliberately doesn't yet. See
 
 | Secret | Where it lives | Never |
 | --- | --- | --- |
-| Google client secret | Backend process environment (`GOOGLE_CLIENT_SECRET`) | In desktop code, renderer config, the repo, or logs |
+| Google client secret (old Web client, unsupported backend) | Backend process environment (`GOOGLE_CLIENT_SECRET`) | In desktop code, renderer config, the repo, or logs |
+| Google **Desktop** client secret (model C; not confidential per Google, ADR 0010 §5) | Release builds: embedded from the repository secret `HYPERDRIVE_GOOGLE_CLIENT_SECRET`. Development: git-ignored `desktop/.env.local` | The repo, PR/local installer builds (a build check refuses them), URLs, logs, the renderer |
 | Database password | `.env` (Compose, git-ignored) and backend environment | Committed |
 | HyperDrive access token | Backend: SHA-256 hash. Desktop: main-process memory | Renderer, disk, URLs, logs |
 | HyperDrive refresh token | Backend: SHA-256 hash. Desktop: `safeStorage`-encrypted file, or memory-only | Plaintext on disk, renderer, URLs |
@@ -374,8 +375,8 @@ Windows users and offline disk access, **not** against software running as the s
   future work.
 - **Session lifetime:** sessions are an absolute 30 days (no sliding renewal). There is no
   "sign out all devices" UI yet.
-- **Development builds only:** builds are unsigned (no code-signing certificate), and there's no
-  installer yet.
+- **Development builds only:** builds are unsigned (no code-signing certificate). Batch 18 adds an
+  unsigned Windows installer ([installer.md](installer.md)).
 
 ## Streaming buffer and read-ahead (Batch 10.5)
 
@@ -437,7 +438,7 @@ Evidence labels: **mock** (unit/integration tests), **fixture** (real mount, fak
 | SEC-L1 | Low | VFS names | No Unicode normalization: names differing only in NFC/NFD both appear and can look identical (`vfs/src/core/naming.cpp` `SanitizeComponent`). Spoofing only; no traversal (separators and `:` are replaced). | Documented |
 | SEC-L2 | Low | Agent | Data/cache directories rely on the inherited profile ACL (user, SYSTEM, Administrators — verified) instead of an explicit ACL (`agent/.../DataDirectoryLock.java:35`). Contents are encrypted and the key is DPAPI-wrapped. | Documented |
 | SEC-L3 | Low | Backend | An exception message is logged when a Drive grant identity is rejected (`GoogleDriveConnectionCompleter.java:78`); today it is a claim-validation message, not token material, but logging library messages is fragile. | Documented |
-| SEC-L4 | Low | Desktop | Electron fuses (RunAsNode, NODE_OPTIONS, ASAR integrity, cookie encryption) are not configured; only matters for packaged builds. | Documented → Batch 13 (installer) |
+| SEC-L4 | Low | Desktop | Electron fuses (RunAsNode, NODE_OPTIONS, ASAR integrity, cookie encryption) are not configured; only matters for packaged builds. | **Fixed in Batch 18** (installer builds): RunAsNode, NODE_OPTIONS and `--inspect` off, app only from the integrity-checked `app.asar`, cookie encryption on. `grantFileProtocolExtraPrivileges` stays on (the `file://` ES-module renderer needs it; turning it off needs an `app://` protocol) ([installer.md](installer.md#electron-fuses-securitymd-sec-l4)) |
 | SEC-L5 | Low | VFS (native) | Spectre mitigations (`/Qspectre`) not enabled: the Spectre-mitigated MSVC libraries are not installed on the build machine, so it was not verified. | Documented (open) |
 | SEC-L6 | Low | Agent | The loopback API has no back-off after failed authentication (`LocalApiServer.java:166`); secrets are 256-bit, so guessing is infeasible; a local flood is bounded by 16 workers / 32 queued. | Documented |
 | SEC-L7 | Low | Backend | Rate-limit buckets are keyed by path and remote address (`RateLimitFilter.java`); behind a reverse proxy all clients would share one address. Loopback-only default today. | Documented (configure before any non-loopback deployment) |

@@ -89,8 +89,9 @@ export const HELP: readonly Question[] = [
     q: 'What is WinFsp?',
     a: () => (
       <p>
-        A free, open-source Windows component that lets programs create drives. HyperDrive needs it to create its drive. If
-        Home says it’s missing, install it from winfsp.dev and restart HyperDrive.
+        A free, open-source Windows component that lets programs create drives. HyperDrive needs it to create its drive,
+        and the HyperDrive installer installs it for you. If Home says it’s missing, run the HyperDrive installer again (or
+        install WinFsp from winfsp.dev) and restart HyperDrive.
       </p>
     )
   },
@@ -185,6 +186,33 @@ export function Help({
         ))}
       </div>
       <ReportProblemCard diagnostics={diagnostics} />
+      <AboutCard />
     </section>
+  );
+}
+
+/**
+ * Batch 18: credits for the open-source parts HyperDrive ships with. The WinFsp notice and repository
+ * link are a condition of WinFsp's FLOSS exception (its License.txt) and must stay visible here.
+ */
+export function AboutCard() {
+  return (
+    <article className="card" aria-labelledby="about-title">
+      <h2 id="about-title">About HyperDrive</h2>
+      <p>
+        HyperDrive is free, open-source software under the GNU General Public License version 3:
+        github.com/rishabhc286/hyperdrive
+      </p>
+      <p>
+        <strong>WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos</strong>
+        <br />
+        github.com/winfsp/winfsp
+      </p>
+      <p className="muted">
+        HyperDrive also includes Electron, Chromium, Node.js, React, a Java runtime (Eclipse Temurin, OpenJDK), Jackson
+        and nlohmann/json. Their licences are in the <code>resources\licenses</code> folder where HyperDrive is
+        installed.
+      </p>
+    </article>
   );
 }

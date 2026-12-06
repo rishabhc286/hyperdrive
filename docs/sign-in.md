@@ -58,7 +58,7 @@ chat anyway. No Dropbox secret is used.
 | Variable | Value |
 | --- | --- |
 | `MAIN_VITE_HYPERDRIVE_GOOGLE_CLIENT_ID` | OAuth client id of a Google **"Desktop app"** client (`…apps.googleusercontent.com`) |
-| `MAIN_VITE_HYPERDRIVE_GOOGLE_CLIENT_SECRET` | That Desktop client's secret (Google requires it). Without it, Google sign-in stops with "refused this build's sign-in setup" |
+| `MAIN_VITE_HYPERDRIVE_GOOGLE_CLIENT_SECRET` | That Desktop client's secret (Google requires it). Without it, Google sign-in stops with "refused this build's sign-in setup". Only in `.env.local` for development; installers get it only in release builds, from the repository secret (ADR 0010 §5, [installer.md](installer.md)) |
 | `MAIN_VITE_HYPERDRIVE_DROPBOX_APP_KEY` | Dropbox app key |
 | `MAIN_VITE_HYPERDRIVE_DROPBOX_REDIRECT_PORTS` | Optional; default `53682,53683,53684` |
 | `MAIN_VITE_HYPERDRIVE_DROPBOX_REDIRECT_HOST` | Optional: `127.0.0.1` (default) or `localhost` |
@@ -97,6 +97,13 @@ First live run on 2026-12-01 (owner's PC, development build; results as reported
 | 2 Connect Dropbox (127.0.0.1 redirects, PKCE, no secret) | **Passed live**: so Dropbox accepts the `127.0.0.1` redirects and returns a refresh token with PKCE |
 | 3/5 Browse, mount H:, open files (incl. a video in VLC) | First try **Failed live**: every open on the new direct mount hit an agent `NullPointerException` (a backend-grant expiry check that direct mounts don't have). Fixed (`VfsReadService.requireActive`, test `DirectMountApiTest.directMountOpensAndReadsFilesFromBothProviders`); after the fix **Passed live** |
 | 1, 4, 7–16 | Not executed one by one (the owner reported "everything working"); still to run, especially 12–14 (Disconnect, Dropbox revoke, Google manual revoke) and 16 (7-day expiry) |
+
+2026-12-06 (owner's PC):
+
+| Step | Result |
+| --- | --- |
+| 12 Dropbox → Disconnect | **Passed live** (owner: drive turned off, account gone, HyperDrive still listed at Dropbox) |
+| 13 Connect Dropbox again → Revoke access | The owner's first run (10:48 UTC) only reconnected; the revoke itself was not run (no revoke in the log, the account kept working). Re-run by Claude at 12:19 UTC through the app's own API (packaged build): result `revocation: confirmed, reason: revoked, disconnected: true`, account removed from the app, so the app shows "Dropbox confirmed that HyperDrive's access was removed. Dropbox was disconnected and its saved access was deleted from this PC." **Passed live** for the app side; the owner still has to check that HyperDrive is gone from Dropbox's *Connected apps* page, then reconnect Dropbox |
 
 ## Manual test checklist: live sign-in (CI can't do this)
 

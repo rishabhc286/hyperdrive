@@ -375,6 +375,24 @@ describe('agent launch helpers', () => {
     expect(resolveLaunchConfig({ ...base, env: { HYPERDRIVE_AGENT_JAR: 'rel.jar' }, isPackaged: false })).toEqual({ error: 'artifact-missing' });
   });
 
+  it('an installed app uses only its bundled jar and Java runtime, never JAVA_HOME or PATH (Batch 18)', () => {
+    const resources = 'C:\\Users\\me\\AppData\\Local\\Programs\\HyperDrive\\resources';
+    const bundledJava = `${resources}\\runtime\\bin\\java.exe`;
+    const base = { platform: 'win32' as const, appPath: `${resources}\\app.asar`, userData: 'C:\\Users\\me\\AppData\\Roaming\\HyperDrive' };
+    const env = { JAVA_HOME: 'C:\\jdk', HYPERDRIVE_AGENT_JAVA: 'C:\\other\\java.exe' };
+    const installed = resolveLaunchConfig({ ...base, env, isPackaged: true, resourcesPath: resources, fileExists: () => true });
+    expect(installed).toMatchObject({
+      jarPath: `${resources}\\agent\\hyperdrive-agent.jar`,
+      java: { ok: true, command: bundledJava, source: 'BUNDLED' }
+    });
+    // The bundled runtime is missing: report Java as not found instead of falling back to a user-installed one.
+    const broken = resolveLaunchConfig({ ...base, env, isPackaged: true, resourcesPath: resources, fileExists: (p) => p !== bundledJava });
+    expect(broken).toMatchObject({ java: { ok: false, reason: 'java-not-found' } });
+    // Development keeps its own discovery.
+    const dev = resolveLaunchConfig({ ...base, env, isPackaged: false, resourcesPath: resources, fileExists: () => true });
+    expect(dev).toMatchObject({ java: { source: 'HYPERDRIVE_AGENT_JAVA' } });
+  });
+
   it('handshake parsing never accepts a child-supplied host', () => {
     expect(parseHandshake(READY)).toMatchObject({ type: 'ready', port: 50123 });
     expect(parseHandshake(JSON.stringify({ ...JSON.parse(READY), host: '0.0.0.0' }))).toEqual({ invalid: 'handshake-invalid' });

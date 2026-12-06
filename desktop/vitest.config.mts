@@ -6,7 +6,7 @@ export default defineConfig({
   test: {
     // Renderer tests run in jsdom; main-process tests opt into `node` per file.
     environment: 'jsdom',
-    include: ['src/**/*.test.ts', 'src/**/*.test.tsx'],
+    include: ['src/**/*.test.ts', 'src/**/*.test.tsx', 'scripts/**/*.test.mjs'],
     setupFiles: ['./test/setup.ts'],
     restoreMocks: true
   }
