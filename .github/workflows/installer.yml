@@ -1,0 +1,152 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Batch 18: builds the Windows installer (HyperDrive-Setup-<version>.exe + .sha256) and smoke-tests it on a
+# second, clean runner: silent install (WinFsp is missing there, so the installer installs it quietly),
+# launch on the bundled Java only, upgrade over the running app, silent uninstall. See docs/installer.md.
+# Called by ci.yml (every PR) and release.yml (tags); can also be started by hand.
+# The installer is UNSIGNED (signing-ready but disabled; docs/installer.md). The OAuth client ids come from
+# the repository variables HYPERDRIVE_GOOGLE_CLIENT_ID and HYPERDRIVE_DROPBOX_APP_KEY (empty if unset: the
+# app then can't connect that provider). The Google client secret (ADR 0010, owner decision 2026-12-06) is
+# embedded ONLY when release.yml calls this with `release: true` and passes the repository SECRET
+# HYPERDRIVE_GOOGLE_CLIENT_SECRET; it reaches the build step as an environment variable only (never a file).
+# PR and manual builds never get it, and scripts/installer/no-google-secret.mjs refuses it outside a release.
+name: Installer
+
+on:
+  workflow_call:
+    inputs:
+      release:
+        description: Release build (embeds the Google client secret; release.yml only)
+        type: boolean
+        default: false
+    secrets:
+      HYPERDRIVE_GOOGLE_CLIENT_SECRET:
+        required: false
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Setup.exe
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      # Read by no-google-secret.mjs (with GITHUB_ACTIONS and a refs/tags/v* GITHUB_REF).
+      HYPERDRIVE_RELEASE_BUILD: ${{ inputs.release && 'true' || 'false' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Temurin 21: builds the agent and is the JDK jlink trims into the bundled runtime.
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: agent/pom.xml
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: WinFsp 2.1 MSI (pinned by SHA-256) and SDK for the drive program build
+        shell: pwsh
+        run: |
+          $url = 'https://github.com/winfsp/winfsp/releases/download/v2.1/winfsp-2.1.25156.msi'
+          $want = '073a70e00f77423e34bed98b86e600def93393ba5822204fac57a29324db9f7a'
+          Invoke-WebRequest -Uri $url -OutFile winfsp.msi
+          $got = (Get-FileHash winfsp.msi -Algorithm SHA256).Hash.ToLower()
+          if ($got -ne $want) { throw "WinFsp MSI checksum mismatch: $got" }
+          $p = Start-Process msiexec.exe -ArgumentList '/i', 'winfsp.msi', '/qn', 'ADDLOCAL=ALL' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "WinFsp install failed: $($p.ExitCode)" }
+      - name: Agent jar (tests run in the CI agent job)
+        working-directory: agent
+        run: ./mvnw.cmd -B -ntp -DskipTests package
+      - name: Drive program (and its native unit tests)
+        shell: cmd
+        run: vfs\build.cmd
+      # Release builds must be able to connect both providers. Checks presence and format only; never prints.
+      - name: Release sign-in configuration present
+        if: inputs.release
+        shell: pwsh
+        env:
+          GOOGLE_ID: ${{ vars.HYPERDRIVE_GOOGLE_CLIENT_ID }}
+          DROPBOX_KEY: ${{ vars.HYPERDRIVE_DROPBOX_APP_KEY }}
+          GOOGLE_SECRET: ${{ secrets.HYPERDRIVE_GOOGLE_CLIENT_SECRET }}
+        run: |
+          if (-not $env:GOOGLE_ID) { throw 'repository variable HYPERDRIVE_GOOGLE_CLIENT_ID is not set' }
+          if (-not $env:DROPBOX_KEY) { throw 'repository variable HYPERDRIVE_DROPBOX_APP_KEY is not set' }
+          if ($env:GOOGLE_SECRET -notmatch '^[A-Za-z0-9_-]{16,64}$') { throw 'repository secret HYPERDRIVE_GOOGLE_CLIENT_SECRET is missing or not in the expected format' }
+          'sign-in configuration: present (values not shown)'
+      # Client ids: repository variables (public values). The Google client secret: only in release builds,
+      # as an environment variable of this one step (ADR 0010).
+      - name: Desktop build
+        working-directory: desktop
+        env:
+          MAIN_VITE_HYPERDRIVE_GOOGLE_CLIENT_ID: ${{ vars.HYPERDRIVE_GOOGLE_CLIENT_ID }}
+          MAIN_VITE_HYPERDRIVE_DROPBOX_APP_KEY: ${{ vars.HYPERDRIVE_DROPBOX_APP_KEY }}
+          MAIN_VITE_HYPERDRIVE_GOOGLE_CLIENT_SECRET: ${{ inputs.release && secrets.HYPERDRIVE_GOOGLE_CLIENT_SECRET || 'unset' }}
+        run: |
+          npm ci
+          npm run build
+      - name: Stage runtime (jlink), agent, drive program, WinFsp MSI, licences
+        working-directory: desktop
+        shell: pwsh
+        run: node scripts/installer/prepare.mjs --jdk "$env:JAVA_HOME" --winfsp-msi ..\winfsp.msi
+      - name: Build the installer (electron-builder, NSIS)
+        working-directory: desktop
+        shell: pwsh
+        run: npx electron-builder --win --x64 --publish never
+      - name: SHA-256
+        working-directory: desktop/dist
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem HyperDrive-Setup-*.exe | Select-Object -First 1
+          $hash = (Get-FileHash $setup.FullName -Algorithm SHA256).Hash.ToLower()
+          "$hash *$($setup.Name)" | Out-File -Encoding ascii -NoNewline "$($setup.Name).sha256"
+          "{0}: {1:N1} MiB, sha256 {2}" -f $setup.Name, ($setup.Length / 1MB), $hash
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer
+          path: |
+            desktop/dist/HyperDrive-Setup-*.exe
+            desktop/dist/HyperDrive-Setup-*.exe.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+  smoke:
+    name: Install, launch, upgrade, uninstall (clean runner)
+    needs: build
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: installer
+          path: setup
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem setup\HyperDrive-Setup-*.exe | Select-Object -First 1
+          $want = ((Get-Content "$($setup.FullName).sha256") -split ' ')[0]
+          if ((Get-FileHash $setup.FullName -Algorithm SHA256).Hash.ToLower() -ne $want) { throw 'installer checksum mismatch' }
+          powershell -NoProfile -ExecutionPolicy Bypass -File desktop\scripts\installer\smoke.ps1 -Setup $setup.FullName -ExpectWinFspInstall
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Collect logs on failure (redacted app log, WinFsp install log)
+        if: failure()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force smoke-logs | Out-Null
+          Copy-Item "$env:APPDATA\HyperDrive\logs\*" smoke-logs -ErrorAction SilentlyContinue
+          Copy-Item "$env:TEMP\HyperDrive-WinFsp-install.log" smoke-logs -ErrorAction SilentlyContinue
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer-smoke-logs
+          path: smoke-logs/
+          if-no-files-found: ignore
+          retention-days: 7

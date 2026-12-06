@@ -16,6 +16,7 @@ signing secret's *presence*.
 | `security.yml` — Security | PRs, pushes to `main`, weekly, manual | `npm audit --audit-level=high`; `tools/osv-check.mjs --fail-on=HIGH` on the runtime Maven dependencies; `tools/license-check.mjs --strict`; `tools/secret-scan.mjs` over the tree and full history | Ubuntu |
 | `codeql.yml` — CodeQL | PRs, pushes to `main`, weekly, manual | CodeQL `security-extended` for `java-kotlin`, `javascript-typescript` and `actions` (results under Security → Code scanning; needs `security-events: write`) | Ubuntu |
 | `release.yml` — Release | tags `v*` | version gate (tag = backend/agent/desktop versions, no `-SNAPSHOT`); signing gate (placeholder); full builds + tests; artifacts `hyperdrive-backend-*.jar`, `hyperdrive-agent.jar`, `hyperdrive-desktop-build.zip`, `hyperdrive-vfs.exe`; CycloneDX SBOMs (Maven plugin 2.9.3, `@cyclonedx/cyclonedx-npm` 7.0.1); `SHA256SUMS.txt`; build-provenance attestation (`actions/attest-build-provenance`, Sigstore; free for public repositories); **draft** release via `gh release create --draft`. Final job needs `contents: write`, `id-token: write`, `attestations: write` | Ubuntu + Windows |
+| `installer.yml` — Installer (Batch 18) | called by `ci.yml` (job "Installer", every PR and push to `main`) and `release.yml`; manual | job 1: agent jar, `vfs\build.cmd`, desktop build, `desktop/scripts/installer/prepare.mjs` (jlink Temurin 21 runtime, WinFsp MSI pinned by SHA-256, licences), `electron-builder` → `HyperDrive-Setup-<v>.exe` + `.sha256` (artifact `installer`, 14 days). Job 2, on a second clean runner: `smoke.ps1 -ExpectWinFspInstall` (silent install incl. quiet WinFsp install, launch with no external Java, upgrade over the running app, silent uninstall). **Not a required check** unless the owner adds "Build Setup.exe" / "Install, launch, upgrade, uninstall" to `protect-main`. See [installer.md](installer.md) | Windows Server 2022 |
 | `dependabot.yml` | weekly | update PRs for Maven (`/backend`, `/agent`), npm (`/desktop`), GitHub Actions | — |
 
 ### Failure policy (confirmed by the owner on 2026-11-29, Batch 12)
@@ -30,7 +31,8 @@ signing secret's *presence*.
 
 - Publishing stays manual: open the draft release on GitHub, check the artifacts and checksums,
   then publish.
-- No signing yet (Batch 13). The signing gate fails a release when the repository variable
+- Since Batch 18 the draft release also carries `HyperDrive-Setup-<v>.exe` and its `.sha256`.
+- No signing yet: signing-ready but disabled ([installer.md](installer.md#signing-ready-disabled)). The signing gate fails a release when the repository variable
   `SIGNING_REQUIRED` is `true` and the secret `WINDOWS_SIGNING_CERT` is missing, and also while no
   signing step exists, so a release can't silently ship unsigned once signing is required.
 - Verify provenance: `gh attestation verify <file> --repo rishabhc286/hyperdrive`.
@@ -60,8 +62,8 @@ with push protection, and code scanning (CodeQL results) on.
 | Real WinFsp mount checks (`fixture-mount-check`, `agent-mount-check`, `content-mount-check`, `reliability-check`, `app-compat-check`, `stream-fixture-bench`, `paced-fixture-check`, `vlc-seek-check`) | need the WinFsp **driver** loaded, a free drive letter, VLC/Edge | `docs/verification.md`, commands in CONTRIBUTING.md |
 | `key-protection-check` | needs real DPAPI with a desktop user profile and Electron | `node vfs\tests\key-protection-check.mjs agent desktop` |
 | Live Google Drive / Dropbox checks (`live-drive-check`, `live-lifecycle-observer`, `video-bench`, `live-first-frame`, `large-file-check`) | need real accounts, OAuth apps and a signed-in app | `docs/live-verification.md` |
-| The Electron GUI | not launched in CI | `npm run dev` |
-| Installer, upgrade, uninstall, auto-start | Batch 13 | — |
+| The Electron GUI (beyond the installer smoke test's launch) | not driven in CI | `npm run dev` |
+| Installer dialogs (WinFsp message, uninstall questions), refused UAC, a PC that blocks drivers | need a person (CI runs silent installs only) | [installer-checklist.md](installer-checklist.md) |
 | C++ static analysis (CodeQL `c-cpp`) | needs the WinFsp SDK build on Windows | possible follow-up |
 
 The desktop unit tests include an agent smoke test that is **skipped** when

@@ -32,4 +32,17 @@ describe('resolveVfsConfig', () => {
       resolveVfsConfig({ ...base, env: { ...base.env, HYPERDRIVE_VFS_EXE: 'D:\\hd\\hyperdrive-vfs.exe' }, fileExists: () => true })
     ).toEqual({ exePath: 'D:\\hd\\hyperdrive-vfs.exe' });
   });
+
+  it('an installed app uses the drive program from its resources folder (Batch 18)', () => {
+    const resources = 'C:\\Users\\me\\AppData\\Local\\Programs\\HyperDrive\\resources';
+    const exe = `${resources}\\vfs\\hyperdrive-vfs.exe`;
+    expect(resolveVfsConfig({ ...base, isPackaged: true, resourcesPath: resources, fileExists: () => true })).toEqual({ exePath: exe });
+    expect(
+      resolveVfsConfig({ ...base, isPackaged: true, resourcesPath: resources, fileExists: (p) => p === WINFSP_DLL })
+    ).toEqual({ missing: 'vfs-missing' });
+    // WinFsp is still checked first: the installer installs it, but it can be removed later.
+    expect(resolveVfsConfig({ ...base, isPackaged: true, resourcesPath: resources, fileExists: (p) => p === exe })).toEqual({
+      missing: 'winfsp-missing'
+    });
+  });
 });

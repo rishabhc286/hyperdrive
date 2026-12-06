@@ -1,6 +1,44 @@
 # Progress
 
-## Batch 17: reliability testing and user diagnostics (2026-12-06, branch `batch-17-reliability`, not committed)
+## Batch 18: Windows installer and uninstall cleanup (2026-12-06, branch `batch-18-installer`, not committed)
+
+Owner: "go as recommended" (Q1 WinFsp 2.1.25156; Q2 per-user; Q3 uninstall asks cache / data / WinFsp
+through the app's cleanup code; Q4 publisher "Rishabh Chaudhary"; Q5 electron-builder + fuses; Q6 CI
+clean runner + this PC, real VM in Batch 20; Q7 installer job on every PR). Design: [ADR 0014](adr/0014-windows-installer.md).
+
+- **Installed-app paths:** `launch-config.ts` / `vfs-config.ts` use `resources\agent`, `resources\runtime`
+  (bundled Java only, never `JAVA_HOME`/`PATH`) and `resources\vfs` when packaged (`java-discovery.ts`
+  `bundledJava`).
+- **Installer:** `desktop/electron-builder.yml` (NSIS, per-user, fuses, signing-ready), `desktop/build/installer.nsh`
+  (WinFsp detect/install/never downgrade before any file, graceful close on upgrade, optional desktop
+  shortcut, uninstall questions, WinFsp removal), `desktop/scripts/installer/prepare.mjs` (jlink runtime,
+  pinned WinFsp MSI, licences, build-info.json), `desktop/build/licenses/` (WinFsp licence = v2.1 tag
+  copy, THIRD-PARTY-NOTICES.md).
+- **Uninstall cleanup mode:** `HyperDrive.exe --hyperdrive-uninstall-cleanup [--delete-cache]`
+  (`src/main/uninstall/uninstall-cleanup.ts`; reuses Batch 15 legacy cleanup + cache sweep;
+  `profile.ts` `readProfileId`).
+- **WinFsp licence condition:** Help → About HyperDrive (notice + repository link), installer message,
+  README, docs. WinFsp-missing messages now point to the HyperDrive installer first.
+- **Dependencies:** electron-builder 26.18.0 (dev, MIT); npm `overrides` `tar` 8.1.3 (High advisories in
+  7.5.x via electron-builder); `npm audit`: 0 high/critical, 11 moderate (build tools).
+- **CI:** `.github/workflows/installer.yml` (build + clean-runner smoke), called from `ci.yml` and
+  `release.yml` (installer in the draft release; signing gate text). actionlint 0 problems.
+- **Docs:** [installer.md](installer.md), [installer-checklist.md](installer-checklist.md) (I1–I13), ADR 0014,
+  README, SECURITY.md, security.md (SEC-L4 fixed), ci.md, roadmap (17 merged, 18 built),
+  troubleshooting, reliability-checklist R14, vfs/README.
+- **Owner answers after the first report (2026-12-06):** publisher stays "Rishabh Chaudhary"; client ids
+  from repository variables `HYPERDRIVE_GOOGLE_CLIENT_ID` / `HYPERDRIVE_DROPBOX_APP_KEY`; installer checks
+  required only after measuring CI time (> 10–15 min → tags only); tray/auto-start out of Batch 18.
+  Google needs its client secret, so (owner choice A) the secret is **embedded in release builds only**, from
+  the repository **secret** `HYPERDRIVE_GOOGLE_CLIENT_SECRET`; never in the repo or a local file. Every other
+  build is refused by `scripts/installer/no-google-secret.mjs` (in `prepare.mjs` and as electron-builder
+  `beforePack`; tested: it refused a build made with `.env.local`; `no-google-secret.test.mjs` covers when
+  it's allowed). Reasoning in ADR 0010 §5.
+- **Sign-in step 13 (Dropbox revoke):** the first run only reconnected; re-run through the app API →
+  Dropbox confirmed, account removed ([sign-in.md](sign-in.md#live-results)).
+- **Checks:** see the Batch 18 report; installer 149.8 MiB (measured), runtime 47.4 MiB.
+
+## Batch 17: reliability testing and user diagnostics (2026-12-06, merged as PR #20, `300dd0d`)
 
 Owner: "go as recommended" (roadmap renumbered to the Batch 17 prompt; log design A; "safe" after a
 forced kill = option A; driver blocks: message now, installer side in Batch 18; > 4 GiB by fixture +

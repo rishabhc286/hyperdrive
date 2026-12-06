@@ -22,7 +22,8 @@ or Dropbox: the drive is read-only.
 
 | Message (short) | What to do |
 | --- | --- |
-| "HyperDrive needs WinFsp … isn't installed" | Install WinFsp from winfsp.dev, then restart HyperDrive |
+| "HyperDrive needs WinFsp … isn't installed" | Run the HyperDrive installer again (it installs WinFsp; choose **Yes** when Windows asks for permission), or install WinFsp from winfsp.dev, then restart HyperDrive |
+| The installer says "WinFsp was not installed, so HyperDrive was not installed either" | Run the installer again and choose **Yes** when Windows asks. On a work or school PC, ask your administrator to install WinFsp. The details are in `%TEMP%\HyperDrive-WinFsp-install.log` |
 | "Windows didn't let WinFsp create the drive" | Restart Windows. On a work or school PC, drivers may be blocked: ask your administrator to allow WinFsp |
 | "That drive letter is already used" | Choose another letter on Home, then turn the drive on |
 | "Check your internet connection" | Wait until the connection is back, then try again |

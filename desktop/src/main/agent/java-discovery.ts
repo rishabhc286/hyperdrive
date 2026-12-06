@@ -9,7 +9,7 @@ import { isAbsolute, join } from 'node:path';
  * Nothing is downloaded or installed, and no environment settings are changed.
  */
 export type JavaCandidate =
-  | { readonly ok: true; readonly command: string; readonly source: 'HYPERDRIVE_AGENT_JAVA' | 'JAVA_HOME' | 'PATH' }
+  | { readonly ok: true; readonly command: string; readonly source: 'HYPERDRIVE_AGENT_JAVA' | 'JAVA_HOME' | 'PATH' | 'BUNDLED' }
   | { readonly ok: false; readonly reason: 'java-not-found' };
 
 export interface JavaEnv {
@@ -36,6 +36,15 @@ export function resolveJava(
     if (fileExists(candidate)) return { ok: true, command: candidate, source: 'JAVA_HOME' };
   }
   return { ok: true, command: 'java', source: 'PATH' };
+}
+
+/**
+ * Batch 18: an installed app uses only its own runtime (`resources\runtime`, built with jlink), never a
+ * Java the user installed, so nothing outside the installer is needed and nothing else is picked up.
+ */
+export function bundledJava(resourcesPath: string, fileExists: (path: string) => boolean): JavaCandidate {
+  const command = join(resourcesPath, 'runtime', 'bin', 'java.exe');
+  return fileExists(command) ? { ok: true, command, source: 'BUNDLED' } : { ok: false, reason: 'java-not-found' };
 }
 
 /** Required Java feature release for the agent jar (compiled with --release 21). */

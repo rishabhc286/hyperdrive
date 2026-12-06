@@ -1,0 +1,66 @@
+# Batch 18: Windows installer (electron-builder, NSIS). Build: see docs/installer.md
+#   npm run build && node scripts/installer/prepare.mjs --jdk <Temurin 21 JDK> && npx electron-builder --win --x64
+# Per-user install (no admin rights for HyperDrive itself); the bundled WinFsp MSI is installed by
+# build/installer.nsh with one UAC prompt, only when WinFsp is missing or older.
+appId: io.github.rishabhc286.hyperdrive
+productName: HyperDrive
+copyright: Copyright (C) 2026 Rishabh Chaudhary. GPL-3.0-only.
+directories:
+  output: dist
+  buildResources: build
+files:
+  - out/**/*
+  - package.json
+extraResources:
+  - from: installer-staging/agent
+    to: agent
+  - from: installer-staging/vfs
+    to: vfs
+  - from: installer-staging/runtime
+    to: runtime
+  - from: installer-staging/licenses
+    to: licenses
+  - from: installer-staging/build-info.json
+    to: build-info.json
+asar: true
+# Refuses to package an app that contains the Google client secret (owner rule; scripts/installer/no-google-secret.mjs).
+beforePack: ./scripts/installer/no-google-secret.mjs
+# Electron fuses (security.md SEC-L4): no "run as Node", no NODE_OPTIONS or --inspect, app code only from
+# the checked app.asar, encrypted cookies.
+electronFuses:
+  runAsNode: false
+  enableCookieEncryption: true
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
+  loadBrowserProcessSpecificV8Snapshot: false
+  # Stays on: the screens are loaded from file:// as ES modules, which need it (tested 2026-12-06: with it off,
+  # the window stays empty). Moving to a custom app:// protocol would allow turning it off later.
+  grantFileProtocolExtraPrivileges: true
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  executableName: HyperDrive
+  requestedExecutionLevel: asInvoker
+  # Signing-ready, disabled: nothing is signed unless a certificate is configured (CSC_LINK and
+  # CSC_KEY_PASSWORD, see docs/installer.md). The first release is unsigned (Windows SmartScreen warns).
+  signtoolOptions:
+    publisherName: Rishabh Chaudhary
+  verifyUpdateCodeSignature: false
+nsis:
+  oneClick: false
+  perMachine: false
+  allowElevation: false
+  allowToChangeInstallationDirectory: false
+  createStartMenuShortcut: true
+  createDesktopShortcut: false # asked by build/installer.nsh instead (optional)
+  shortcutName: HyperDrive
+  uninstallDisplayName: HyperDrive
+  deleteAppDataOnUninstall: false # the uninstaller asks (build/installer.nsh)
+  runAfterFinish: true
+  include: build/installer.nsh
+  artifactName: HyperDrive-Setup-${version}.exe
+publish: null

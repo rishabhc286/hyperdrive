@@ -11,8 +11,8 @@ export type VfsConfig = { readonly exePath: string } | { readonly missing: Virtu
 
 /**
  * Where hyperdrive-vfs.exe comes from, and whether WinFsp is installed. Trusted main-process inputs
- * only (Electron's environment and paths). No installer exists yet: a packaged app needs
- * HYPERDRIVE_VFS_EXE. WinFsp itself is never installed or downloaded by HyperDrive.
+ * only (Electron's environment and paths). Batch 18: an installed app uses `resources\vfs\
+ * hyperdrive-vfs.exe`. WinFsp is installed by the HyperDrive installer (Batch 18), never by the app.
  */
 export function resolveVfsConfig(options: {
   readonly env: VfsEnv;
@@ -20,6 +20,8 @@ export function resolveVfsConfig(options: {
   readonly arch: string;
   readonly isPackaged: boolean;
   readonly appPath: string;
+  /** Electron process.resourcesPath of an installed app (Batch 18). */
+  readonly resourcesPath?: string | undefined;
   readonly fileExists: (path: string) => boolean;
 }): VfsConfig {
   if (options.platform !== 'win32' || options.arch !== 'x64') return { missing: 'unsupported-platform' };
@@ -32,7 +34,8 @@ export function resolveVfsConfig(options: {
     if (!isAbsolute(explicit) || !explicit.toLowerCase().endsWith('.exe')) return { missing: 'vfs-missing' };
     exePath = explicit;
   } else if (options.isPackaged) {
-    return { missing: 'vfs-missing' };
+    if (!options.resourcesPath) return { missing: 'vfs-missing' };
+    exePath = join(options.resourcesPath, 'vfs', 'hyperdrive-vfs.exe');
   } else {
     exePath = resolve(options.appPath, '..', 'vfs', 'build', 'hyperdrive-vfs.exe');
   }

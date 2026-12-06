@@ -17,8 +17,8 @@ in [docs/security.md](docs/security.md).
 ## Supported versions
 
 HyperDrive has **no released version yet**. Only the current `main` branch receives security fixes.
-Development builds are unsigned and come without an installer; don't run them for people who
-haven't chosen to run development software.
+Development builds, including the Windows installer built since Batch 18, are **unsigned**; don't
+run them for people who haven't chosen to run development software.
 
 | Version | Supported |
 | --- | --- |

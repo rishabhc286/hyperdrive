@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Continuous integration: build and unit/integration tests of every component.
 # NOT covered here (manual, see docs/ci.md): mounted-drive checks (need the WinFsp driver loaded and
-# a real mount), live Google Drive / Dropbox checks (need real accounts), the Electron GUI, installer.
+# a real mount), live Google Drive / Dropbox checks (need real accounts), the Electron GUI beyond the
+# installer smoke test. Batch 18: the installer job builds Setup.exe and smoke-tests it (installer.yml).
 name: CI
 
 on:
@@ -130,3 +131,8 @@ jobs:
       - name: Build and run native unit tests
         shell: cmd
         run: vfs\build.cmd
+
+  # Batch 18: Setup.exe build + smoke test on a clean runner (not a required check unless the owner adds it).
+  installer:
+    name: Installer
+    uses: ./.github/workflows/installer.yml

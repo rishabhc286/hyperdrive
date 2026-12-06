@@ -93,7 +93,7 @@ describe('Drive card (Batch UI-1: Turn on / Turn off)', () => {
     const vfs = createMockVfs({ ...VFS_READY, state: 'prerequisite-missing', prerequisite: 'winfsp-missing' });
     render(<Harness vfs={vfs.api} />);
     await waitFor(() => expect(headline()).toHaveTextContent('The drive can’t be turned on yet'));
-    expect(screen.getByText(/WinFsp isn’t installed: install it from winfsp\.dev/)).toBeInTheDocument();
+    expect(screen.getByText(/WinFsp isn’t installed: run the HyperDrive installer again \(it installs WinFsp\) or install it from winfsp\.dev/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Turn on/ })).not.toBeInTheDocument();
     expect(pill()).toHaveTextContent('Drive problem');
   });

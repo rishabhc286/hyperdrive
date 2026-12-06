@@ -7,6 +7,7 @@
 node_modules/
 desktop/out/
 desktop/dist/
+desktop/installer-staging/
 *.tsbuildinfo
 npm-debug.log*
 
