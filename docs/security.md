@@ -346,9 +346,10 @@ Windows users and offline disk access, **not** against software running as the s
   cleaned up automatically. There's no Windows Job Object yet; the data-directory lock then makes
   a new agent report `data-dir-locked`.
 
-- **Live Google sign-in, Drive and Dropbox not verified:** none has been run against a real
-  Google OAuth client or Dropbox app (no credentials were available). Automated tests use a fake Google. See the
-  manual QA checklists.
+- **Live sign-in only partly verified:** connecting Google Drive and Dropbox from the app, mounting H: and opening
+  files passed live on 2026-12-01 (owner-reported; [sign-in.md](sign-in.md#live-results)). Disconnect, Dropbox revoke,
+  Google manual revoke and the 7-day refresh-token expiry have not been run live yet. Automated tests use fake
+  providers. See the manual QA checklists.
 - **Forwarded connection links:** an attacker who sends a victim their own storage authorize
   link (within its 2-minute ticket lifetime) could get the victim to grant Drive access to the
   **attacker's** HyperDrive account, if the victim approves Google's consent screen. The binding
