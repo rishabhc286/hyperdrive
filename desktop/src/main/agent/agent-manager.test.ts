@@ -123,6 +123,15 @@ describe('AgentManager: cache folder (Batch 15)', () => {
   });
 });
 
+describe('AgentManager: parent watch (Batch 17)', () => {
+  it('sends the app process id when given, so a stuck agent stops when the app is gone', async () => {
+    const { manager, children } = setup({ parentPid: 4321 });
+    await manager.start();
+    expect(JSON.parse(children[0]!.written[0]!)).toMatchObject({ parentPid: 4321 });
+    await manager.stop();
+  });
+});
+
 describe('AgentManager: startup', () => {
   it('starts one owned process, sends the secret only over stdin, and is ready after authenticated health', async () => {
     const { manager, spawn, httpGet, children, states } = setup();

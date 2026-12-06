@@ -1,5 +1,35 @@
 # Progress
 
+## Batch 17: reliability testing and user diagnostics (2026-12-06, branch `batch-17-reliability`, not committed)
+
+Owner: "go as recommended" (roadmap renumbered to the Batch 17 prompt; log design A; "safe" after a
+forced kill = option A; driver blocks: message now, installer side in Batch 18; > 4 GiB by fixture +
+manual; detailed logging in Settings → Advanced).
+
+- **Found:** a Task Manager kill of the app was already safe for a healthy agent (stdin EOF; live E3c
+  in Batch 11). The real gap was a **stuck** agent (security.md "Agent orphans"). Cache writes were
+  already crash-safe (temp file + atomic rename + AES-GCM check). Most other cases already had tests.
+- **Fixed / added:** agent `ParentWatch` + optional bootstrap `parentPid` (stop on app exit, end the
+  process after 15 s if stuck; desktop sends `process.pid`); one rotating redacted log
+  `%APPDATA%\HyperDrive\logs\hyperdrive.log` written by main with agent and drive lines, header
+  (versions, providers, no personal data), state/account changes as provider + status only
+  ([ADR 0013](adr/0013-local-diagnostics-log.md)); Help → Report a problem (**Copy log for support**,
+  **Open logs folder**; renderer never sees log text); Settings → Advanced → **Detailed logging**
+  (next start); WinFsp driver blocked/not started (`volume-create-failed`) now its own plain message
+  `winfsp-driver-unavailable` instead of the generic "Windows didn't accept the drive".
+- **Tests added:** `ParentWatchTest` (3, incl. a real separate parent process; control: fails with the
+  watch disabled), `BootstrapTest` parentPid cases, `log-file.test.ts` (10: redaction, rotation,
+  restart, support copy, failures, settings), `SupportLog.test.tsx` (4), Dropbox refresh refusal →
+  Reconnect, agent-manager `parentPid`, vfs-manager driver-blocked mapping.
+- **Docs:** [reliability-checklist.md](reliability-checklist.md) (16 cases: evidence + manual step +
+  expected result), [troubleshooting.md](troubleshooting.md), ADR 0013, roadmap renumbered (17
+  reliability … 24 public launch; 15/UI-1/UI-2 marked merged), local-agent, security, privacy-notes,
+  cache-checklist, ADR 0011 and README batch references.
+- **Checks (local):** agent `mvnw test` 196 passed (verify/package not run: the running app locks the
+  jar); desktop typecheck + lint OK, vitest 369 passed (was 352), build OK; secret scan 0 findings
+  (417 files incl. the new ones). **Not executed:** the real app with the new log (the dev app running
+  during the batch was the old build), fixture WinFsp checks, every manual case of the checklist, CI.
+
 ## Batch UI-2: Windows integration (2026-12-03, on `batch-ui-1` with UI-1, not committed)
 
 Owner approved (2026-12-03): window memory, title bar/background matching the theme, optional drive

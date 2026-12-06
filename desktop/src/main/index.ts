@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
+import { release as osRelease, version as osVersion } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   app,
   BrowserWindow,
+  clipboard,
   dialog,
   ipcMain,
   nativeTheme,
@@ -64,6 +66,27 @@ import { DriveSettings } from './vfs/drive-settings';
 import { StreamingSettingsStore } from './vfs/streaming-settings';
 import { StreamingIpcChannel } from '../shared/streaming';
 import { AgentUnavailableError } from './agent/agent-manager';
+import { DiagnosticsIpcChannel, type DiagnosticsStatus } from '../shared/diagnostics';
+import { DiagnosticsSettings } from './diagnostics/diagnostics-settings';
+import { LogFile, type LogLevel, type LogSource } from './diagnostics/log-file';
+
+/**
+ * Batch 17 (ADR 0013): the local log file. Lines written before it exists (module start-up) wait in
+ * `earlyLines`. Development builds also print to the console as before.
+ */
+let logFile: LogFile | null = null;
+const earlyLines: [LogLevel, LogSource, string][] = [];
+
+function logLine(level: LogLevel, source: LogSource, message: string): void {
+  if (logFile) logFile.write(level, source, message);
+  else if (earlyLines.length < 200) earlyLines.push([level, source, message]);
+}
+
+/** App messages: the console (as before Batch 17) and the log file. */
+function appWarn(message: string): void {
+  console.warn(`[hyperdrive] ${message}`);
+  logLine('WARN', 'app', message);
+}
 
 // Set by electron-vite only while running `npm run dev`.
 const devServerUrl = app.isPackaged ? undefined : process.env['ELECTRON_RENDERER_URL'];
@@ -84,7 +107,7 @@ const oauthConfig = resolveOAuthConfig({
   MAIN_VITE_HYPERDRIVE_DROPBOX_REDIRECT_HOST: import.meta.env.MAIN_VITE_HYPERDRIVE_DROPBOX_REDIRECT_HOST
 });
 for (const provider of ['GOOGLE_DRIVE', 'DROPBOX'] as const) {
-  if (!oauthConfig[provider]) console.warn(`[hyperdrive] ${provider} is not configured in this build (no client id).`);
+  if (!oauthConfig[provider]) appWarn(`${provider} is not configured in this build (no client id).`);
 }
 
 /** The local profile id (cache and drive owner); known shortly after start. */
@@ -108,7 +131,7 @@ async function runLegacyCleanup(): Promise<void> {
     currentCacheRoot: currentCacheRoot()
   });
   const line = describeLegacyCleanup(report);
-  if (line) console.warn(`[hyperdrive] cleanup of files from earlier versions: ${line}`);
+  if (line) appWarn(`cleanup of files from earlier versions: ${line}`);
 }
 
 let mainWindow: BrowserWindow | null = null;
@@ -346,7 +369,7 @@ function createCacheCoordinator(
   drive: () => VirtualDriveCoordinator | null
 ): CacheCoordinator {
   if (!keys.available) {
-    console.warn('[hyperdrive] OS-level encryption is unavailable; the local file cache is disabled (reads stay uncached).');
+    appWarn('OS-level encryption is unavailable; the local file cache is disabled (reads stay uncached).');
   }
   return new CacheCoordinator({
     agent,
@@ -400,7 +423,7 @@ function isTrustedProviderAuthorizeUrl(candidate: string, config: OAuthConfig): 
 function createAccountManager(onAccountsChanged: () => void): AccountManager {
   const store = new AccountStore(safeStorage, join(app.getPath('userData'), 'accounts'));
   if (!store.available) {
-    console.warn('[hyperdrive] OS-level encryption is unavailable; cloud accounts can\'t be connected (tokens are never stored unencrypted).');
+    appWarn('OS-level encryption is unavailable; cloud accounts can\'t be connected (tokens are never stored unencrypted).');
   }
   return new AccountManager({
     config: oauthConfig,
@@ -463,9 +486,14 @@ function createVirtualDrive(
           spawn: (command, args) => spawn(command, [...args], { shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
         })
       : null;
-  // Development builds only: mirror the drive's diagnostics (status numbers and fixed codes; it never
-  // prints secrets) to the main-process console. Packaged builds keep them in memory only.
-  if (vfs && !app.isPackaged) vfs.log.onLine((line) => console.warn(`[hyperdrive-vfs] ${line}`));
+  // The drive's diagnostics (status numbers and fixed codes; it never prints secrets) go to the log file
+  // (Batch 17, redacted again there) and, in development builds, to the main-process console.
+  if (vfs) {
+    vfs.log.onLine((line) => {
+      logLine('INFO', 'drive', line);
+      if (!app.isPackaged) console.warn(`[hyperdrive-vfs] ${line}`);
+    });
+  }
   // Batch 9/14: provider credentials for mounted reads from the account manager, main process only.
   const pump = new VfsCredentialPump({
     post: (path, body, timeoutMs, signal) => agent.post(path, body, timeoutMs, signal),
@@ -495,11 +523,16 @@ function createVirtualDrive(
   });
 }
 
-function createAgentManager(): AgentManager {
+function createAgentManager(debugLogging: boolean): AgentManager {
+  // Batch 17: "Detailed logging" (Settings → Advanced) starts the agent at DEBUG; an explicit
+  // HYPERDRIVE_AGENT_LOG_LEVEL (developers) still wins.
+  const env =
+    debugLogging && !process.env['HYPERDRIVE_AGENT_LOG_LEVEL'] ? { ...process.env, HYPERDRIVE_AGENT_LOG_LEVEL: 'DEBUG' } : process.env;
   const manager = new AgentManager({
     cacheDir: () => (cacheDefaultRoot ? currentCacheRoot() : null),
+    parentPid: process.pid,
     launch: resolveLaunchConfig({
-      env: process.env,
+      env,
       platform: process.platform,
       isPackaged: app.isPackaged,
       appPath: app.getAppPath(),
@@ -513,10 +546,17 @@ function createAgentManager(): AgentManager {
     httpPost: agentHttpPost,
     randomSecret
   });
-  // Development builds only: mirror the agent's stderr (launch secret already redacted by BoundedLog;
-  // the agent never logs tokens, handles or file names) to the main-process console.
-  if (!app.isPackaged) manager.log.onLine((line) => console.warn(`[hyperdrive-agent] ${line}`));
+  // The agent's stderr (launch secret already redacted by BoundedLog; the agent never logs tokens,
+  // handles or file names) goes to the log file (Batch 17) and, in development, to the console.
+  manager.log.onLine((line) => {
+    logLine('INFO', 'agent', line);
+    if (!app.isPackaged) console.warn(`[hyperdrive-agent] ${line}`);
+  });
+  let lastAgentState = '';
   manager.onChange((status) => {
+    const summary = `${status.state}${status.error ? ` (${status.error})` : ''}`;
+    if (summary !== lastAgentState) logLine(status.state === 'failed' ? 'ERROR' : 'INFO', 'app', `background service: ${summary}`);
+    lastAgentState = summary;
     if (status.state === 'failed') {
       // Main-process console only (never the renderer): the reason code plus redacted agent stderr.
       console.warn(`[hyperdrive] local agent failed: ${status.error ?? 'unknown'}`);
@@ -525,6 +565,93 @@ function createAgentManager(): AgentManager {
   });
   return manager;
 }
+
+interface Diagnostics {
+  readonly settings: DiagnosticsSettings;
+  readonly log: LogFile;
+  /** Detailed logging in this run (the setting as it was at start). */
+  readonly debugActive: boolean;
+  readonly logsDir: string;
+}
+
+/** Batch 17: the log file (%APPDATA%\HyperDrive\logs), started before anything else logs. */
+function startDiagnostics(userData: string): Diagnostics {
+  const settings = new DiagnosticsSettings(join(userData, 'diagnostics.json'));
+  const debugActive = settings.loadSync();
+  const logsDir = join(userData, 'logs');
+  const configured = (p: 'GOOGLE_DRIVE' | 'DROPBOX'): string => (oauthConfig[p] ? 'yes' : 'no');
+  const log = new LogFile({
+    dir: logsDir,
+    debug: debugActive,
+    // Versions and settings only: no user name, machine name, email or path.
+    header: () => [
+      `HyperDrive ${app.getVersion()} (${app.isPackaged ? 'installed' : 'development'} build)`,
+      `Electron ${process.versions.electron}, Node ${process.versions.node}`,
+      `Windows ${osRelease()} (${osVersion()}), ${process.arch}`,
+      `Providers in this build: Google Drive ${configured('GOOGLE_DRIVE')}, Dropbox ${configured('DROPBOX')}`,
+      `Detailed logging: ${debugActive ? 'on' : 'off'}`
+    ]
+  });
+  logFile = log;
+  for (const [level, source, message] of earlyLines.splice(0)) log.write(level, source, message);
+  log.write('INFO', 'app', `HyperDrive ${app.getVersion()} started`);
+  return { settings, log, debugActive, logsDir };
+}
+
+function registerDiagnosticsIpc(diagnostics: Diagnostics): void {
+  const status = (debugLogging: boolean): DiagnosticsStatus => ({ debugLogging, debugActive: diagnostics.debugActive });
+  handleTrusted(DiagnosticsIpcChannel.getStatus, (args) => {
+    expectNoArgs(DiagnosticsIpcChannel.getStatus, args);
+    return status(diagnostics.settings.loadSync());
+  });
+  handleTrusted(DiagnosticsIpcChannel.setDebugLogging, async (args) => {
+    const { enabled } = parseAutoStartPayload(DiagnosticsIpcChannel.setDebugLogging, args); // same shape: { enabled }
+    await diagnostics.settings.save(enabled);
+    logLine('INFO', 'app', `detailed logging ${enabled ? 'on' : 'off'} from the next start`);
+    return status(diagnostics.settings.loadSync());
+  });
+  // The renderer never sees log text or a path: main copies the redacted log and opens the folder.
+  handleTrusted(DiagnosticsIpcChannel.copyLog, async (args) => {
+    expectNoArgs(DiagnosticsIpcChannel.copyLog, args);
+    try {
+      const copy = await diagnostics.log.supportCopy();
+      clipboard.writeText(copy.text);
+      logLine('INFO', 'app', `log copied for support (${copy.lines} lines)`);
+      return { ok: true, value: { lines: copy.lines } };
+    } catch {
+      return { ok: false, error: 'log-unavailable' };
+    }
+  });
+  handleTrusted(DiagnosticsIpcChannel.openLogsFolder, async (args) => {
+    expectNoArgs(DiagnosticsIpcChannel.openLogsFolder, args);
+    await diagnostics.log.flush();
+    const error = await shell.openPath(diagnostics.logsDir);
+    return error ? { ok: false, error: 'log-unavailable' } : { ok: true, value: null };
+  });
+}
+
+/** Batch 17: what changed, without names or emails (provider and status only). */
+function logStatusChanges(drive: VirtualDriveCoordinator, accounts: AccountManager): void {
+  let lastDrive = '';
+  drive.onChange((s) => {
+    const summary = [s.state, s.error, s.prerequisite].filter(Boolean).join(' / ');
+    if (summary !== lastDrive) logLine(s.state === 'failed' ? 'WARN' : 'INFO', 'app', `drive: ${summary}`);
+    lastDrive = summary;
+  });
+  let lastAccounts = '';
+  const logAccounts = (): void => {
+    const listed = accounts.listAccounts();
+    const summary = listed.ok
+      ? listed.value.map((a) => `${a.provider} ${a.status}${a.lastErrorCode ? ` (${a.lastErrorCode})` : ''}`).join(', ') || 'none'
+      : 'unavailable';
+    if (summary !== lastAccounts) logLine('INFO', 'app', `accounts: ${summary}`);
+    lastAccounts = summary;
+  };
+  accountsChangedHook = logAccounts;
+}
+
+/** Set by logStatusChanges; called whenever the account manager reports a change. */
+let accountsChangedHook: () => void = () => undefined;
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -545,6 +672,7 @@ if (!app.requestSingleInstanceLock()) {
   void app.whenReady().then(() => {
     hardenWebContents();
     const userData = app.getPath('userData');
+    const diagnostics = startDiagnostics(userData);
     // Batch UI-2: start with the theme the user chose last time, and the window where they left it.
     appearanceSettings = new AppearanceSettings(join(userData, 'appearance.json'));
     nativeTheme.themeSource = appearanceSettings.loadSync();
@@ -553,12 +681,13 @@ if (!app.requestSingleInstanceLock()) {
     cacheDefaultRoot = defaultCacheRoot(process.env['LOCALAPPDATA'], userData);
     cacheSettings = new CacheSettings(join(userData, 'cache-settings.json'));
     const cacheKeys = new CacheKeyStore(safeStorage, join(userData, 'cache-keys'));
-    agent = createAgentManager();
+    agent = createAgentManager(diagnostics.debugActive);
     const cache = createCacheCoordinator(agent, cacheKeys, cacheSettings, () => drive);
     // Accounts changed (connected, reconnected, needs reconnect, removed): update the mounted drive.
     const accounts = createAccountManager(() => {
       void drive?.accountsChanged();
       drive?.refresh();
+      accountsChangedHook();
     });
     const reads = createReadCoordinator(accounts, agent, cache);
     const agentForStreaming = agent;
@@ -598,6 +727,8 @@ if (!app.requestSingleInstanceLock()) {
       return { ok: true, value };
     };
     registerIpc(storage, agent, reads, cache, virtualDrive, streaming, driveSettings, autoStart);
+    registerDiagnosticsIpc(diagnostics);
+    logStatusChanges(virtualDrive, accounts);
     mainWindow = createMainWindow();
     // Local profile, cache settings and stored accounts (no sign-in, no backend), then the agent
     // (it gets the cache folder at launch), then the cleanup of files from earlier versions.
@@ -608,6 +739,7 @@ if (!app.requestSingleInstanceLock()) {
       profileId = await loadOrCreateProfileId(profileFile).catch(() => null);
       cache.noteUser(profileId);
       await accounts.init().catch(() => undefined);
+      accountsChangedHook();
       virtualDrive.refresh();
       void autoStart.check(); // turns the drive on if the user chose that and everything is ready
       await runLegacyCleanup().catch(() => undefined);
@@ -624,6 +756,7 @@ if (!app.requestSingleInstanceLock()) {
     if (!agent || agentStopped) return;
     event.preventDefault();
     agentStopped = true;
+    logLine('INFO', 'app', 'HyperDrive is closing');
     const owned = agent;
     void (drive?.close() ?? Promise.resolve())
       .catch(() => undefined)

@@ -4,7 +4,7 @@
   5 GiB / 256 MiB / 1 TiB plus Off, and keep the cache encrypted). **Implemented in Batch 15**
   (branch `batch-15-cache`), unit- and fixture-tested; the Settings screen and a real full disk are
   **not verified live yet**: see [cache-checklist.md](../cache-checklist.md). Uninstall cleanup stays
-  with the installer (Batch 17).
+  with the installer (Batch 18; numbered 17 before 2026-12-06).
 - **Builds on:** [ADR 0003](0003-cache-consistency-and-key-lifecycle.md) and [cache.md](../cache.md).
   Cache eligibility does not change: Google reads stay uncached, and Dropbox chunks are cached
   only for `rev:`-pinned reads confirmed by `Dropbox-API-Result`.
@@ -137,7 +137,7 @@ the provider refresh tokens live in `accounts\` (ADR 0010), never in the cache f
   deleted, and files from earlier versions are cleaned up.
 - **Migration:** the old Roaming cache, the old sign-in file and cache keys of the old HyperDrive user
   id are deleted at start, only when they match their known formats.
-- **Not built:** uninstall cleanup (Batch 17).
+- **Not built:** uninstall cleanup (Batch 18, the installer).
 
 ### Key identity under model C
 

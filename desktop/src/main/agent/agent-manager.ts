@@ -90,6 +90,11 @@ export interface AgentManagerDeps {
   readonly randomSecret: () => string;
   /** Batch 15: the cache folder for the next launch (absolute); default `<dataDir>\cache` when absent. */
   readonly cacheDir?: () => string | null;
+  /**
+   * Batch 17: this app's process id, sent so the agent stops when the app is gone even if it stopped
+   * reading stdin (a stuck agent can't outlive the app). Absent = not watched.
+   */
+  readonly parentPid?: number;
   readonly now?: () => number;
   readonly startupTimeoutMs?: number;
   readonly requestTimeoutMs?: number;
@@ -346,7 +351,8 @@ export class AgentManager {
         dataDir: config.dataDir,
         logLevel: config.logLevel,
         requestTimeoutMs: this.requestTimeoutMs,
-        ...(cacheDir ? { cacheDir } : {})
+        ...(cacheDir ? { cacheDir } : {}),
+        ...(this.deps.parentPid !== undefined ? { parentPid: this.deps.parentPid } : {})
       };
       try {
         child.stdin.write(JSON.stringify(bootstrap) + '\n');

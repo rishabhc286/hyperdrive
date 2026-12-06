@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AgentApi } from '../../shared/agent';
 import type { AppearanceApi } from '../../shared/appearance';
+import type { DiagnosticsApi } from '../../shared/diagnostics';
 import type { StorageApi } from '../../shared/storage';
 import type { CacheApi } from '../../shared/cache';
 import type { StreamingApi } from '../../shared/streaming';
@@ -21,12 +22,14 @@ export interface ShellProps {
   readonly agent: AgentApi;
   /** Batch UI-2: optional so a missing bridge part never breaks the screens. */
   readonly appearance?: AppearanceApi | undefined;
+  /** Batch 17: support log and detailed logging; optional like appearance. */
+  readonly diagnostics?: DiagnosticsApi | undefined;
   /** Test hook: connection status polling interval. */
   readonly pollIntervalMs?: number | undefined;
 }
 
 /** The application layout (Batch 14: no HyperDrive sign-in; Batch UI-1: Home/Accounts/Files/Settings, themes). */
-export function Shell({ storage, agent, cache, streaming, vfs, appearance, pollIntervalMs }: ShellProps) {
+export function Shell({ storage, agent, cache, streaming, vfs, appearance, diagnostics, pollIntervalMs }: ShellProps) {
   const agentState = useAgentStatus(agent);
   const [active, setActive] = useState<SectionId>('home');
   // Owned here so a pending connection keeps polling while the user switches sections.
@@ -116,6 +119,7 @@ export function Shell({ storage, agent, cache, streaming, vfs, appearance, pollI
               cache={cache}
               streaming={streaming}
               vfs={vfs}
+              diagnostics={diagnostics}
               drive={drive}
               theme={theme}
               agentStatus={agentState.status}

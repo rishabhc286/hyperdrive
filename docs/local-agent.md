@@ -184,10 +184,18 @@ This is an **application contract**, not HTTP `Range` passthrough.
 - **Agent:** single-line logs to **stderr** only. Messages are fixed text, the bootstrap input is
   never echoed, and the secret is redacted from every line as a second safeguard.
 - **Electron:** keeps the last **50** stderr lines (each ≤ 500 characters, secret redacted) in
-  memory only. It prints the last 10 to the main-process console when the agent fails, and never
+  memory. It prints the last 10 to the main-process console when the agent fails, and never
   sends them to the renderer.
-- **No log files:** there's no log-file retention to manage, and there's no "send diagnostics"
-  upload.
+- **Log file (Batch 17, [ADR 0013](adr/0013-local-diagnostics-log.md)):** the main process also
+  writes every agent line (after the secret redaction above) to the one local log,
+  `%APPDATA%\HyperDrive\logs\hyperdrive.log`, through a second redaction filter. The agent itself
+  still writes no files. Rotation keeps it at about 20 MB at most. There is no upload: the user copies
+  a filtered log for support themselves. Detailed logging (Settings → Advanced) starts the agent at
+  `DEBUG` from the next start.
+- **Parent watch (Batch 17):** the bootstrap carries the app's process id (`parentPid`, optional). When
+  that process exits the agent stops, even if stdin is still open; if stopping takes more than 15 s
+  (a stuck agent), the agent ends its own process (exit code 5). A healthy agent already stopped on
+  stdin end-of-stream (verified live, Batch 11 E3c); this closes the "stuck agent" gap.
 
 ## Loopback threat model (honest scope)
 

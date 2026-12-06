@@ -306,6 +306,23 @@ describe('AccountManager: tokens', () => {
     expect(t.client.refresh).toHaveBeenCalledTimes(1); // no retry loop
   });
 
+  it('Dropbox: a refused refresh needs reconnect, and Reconnect restores the same account (Batch 17)', async () => {
+    const t = setup();
+    await connect(t, 'DROPBOX');
+    const id = firstId(t.manager);
+    t.client.refresh.mockRejectedValueOnce(new OAuthError('invalid_grant'));
+    await expect(t.manager.credential(id, { forceRefresh: true })).rejects.toMatchObject({ code: 'needs-reconnect' });
+    expect(t.manager.listAccounts()).toMatchObject({ value: [{ provider: 'DROPBOX', status: 'NEEDS_RECONNECT' }] });
+
+    const transaction = await connect(t, 'DROPBOX'); // Reconnect = connect the same account again
+    expect(t.manager.getConnectionStatus(transaction)).toMatchObject({ value: { status: 'COMPLETED', reconnected: true } });
+    const after = t.manager.listAccounts();
+    expect(after).toMatchObject({ ok: true, value: [{ provider: 'DROPBOX', status: 'CONNECTED', lastErrorCode: null }] });
+    expect(after.ok && after.value).toHaveLength(1); // no duplicate
+    expect(firstId(t.manager)).toBe(id);
+    await expect(t.manager.credential(id, { forceRefresh: true })).resolves.toMatchObject({ accessToken: expect.any(String) });
+  });
+
   it('a transient refresh failure keeps the account connected', async () => {
     const t = setup();
     await connect(t, 'DROPBOX');

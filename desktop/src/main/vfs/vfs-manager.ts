@@ -46,7 +46,9 @@ const FAILURE_CODES: Readonly<Record<string, VirtualDriveError>> = {
   'winfsp-runtime-missing': 'winfsp-runtime-missing',
   'mount-failed': 'mount-failed',
   'mount-not-visible': 'mount-failed',
-  'volume-create-failed': 'mount-failed',
+  // Batch 17: creating the volume is the first call that needs WinFsp's driver (FspLoad only loads the DLL);
+  // a PC that blocks driver installs or a driver that hasn't started fails here.
+  'volume-create-failed': 'winfsp-driver-unavailable',
   'dispatcher-failed': 'mount-failed'
 };
 

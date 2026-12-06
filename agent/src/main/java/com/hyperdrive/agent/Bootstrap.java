@@ -14,18 +14,26 @@ import tools.jackson.databind.json.JsonMapper;
  * secret, so it is never logged, echoed or written anywhere; {@link #toString()} is redacted.
  *
  * <pre>{"protocolVersion":1,"secret":"&lt;base64url, 256+ bits&gt;","dataDir":"C:\\...\\agent",
- *  "logLevel":"INFO","requestTimeoutMs":5000,"cacheDir":"C:\\...\\HyperDrive\\cache"}</pre>
+ *  "logLevel":"INFO","requestTimeoutMs":5000,"cacheDir":"C:\\...\\HyperDrive\\cache","parentPid":1234}</pre>
  *
  * Parsing fails closed: unknown fields, missing fields, a wrong protocol version, a short secret
  * or a relative data or cache directory are all rejected. {@code cacheDir} (Batch 15) is optional;
- * without it the cache lives in {@code <dataDir>\cache} as before.
+ * without it the cache lives in {@code <dataDir>\cache} as before. {@code parentPid} (Batch 17) is
+ * optional: the desktop's process id, watched so a stuck agent can't outlive the app ({@link ParentWatch});
+ * 0 = not watched.
  */
 public record Bootstrap(int protocolVersion, String secret, Path dataDir, LogLevel logLevel, Duration requestTimeout,
-        Path cacheDir) {
+        Path cacheDir, long parentPid) {
 
     /** Without a cache directory (tests, older callers): {@code <dataDir>/cache}. */
     public Bootstrap(int protocolVersion, String secret, Path dataDir, LogLevel logLevel, Duration requestTimeout) {
-        this(protocolVersion, secret, dataDir, logLevel, requestTimeout, dataDir.resolve("cache"));
+        this(protocolVersion, secret, dataDir, logLevel, requestTimeout, dataDir.resolve("cache"), 0);
+    }
+
+    /** Without a watched parent (tests, older callers). */
+    public Bootstrap(int protocolVersion, String secret, Path dataDir, LogLevel logLevel, Duration requestTimeout,
+            Path cacheDir) {
+        this(protocolVersion, secret, dataDir, logLevel, requestTimeout, cacheDir, 0);
     }
 
     public static final int PROTOCOL_VERSION = 1;
@@ -34,7 +42,7 @@ public record Bootstrap(int protocolVersion, String secret, Path dataDir, LogLev
     /** 256 bits as base64url without padding is 43 characters. */
     private static final Pattern SECRET = Pattern.compile("^[A-Za-z0-9_-]{43,128}$");
     private static final Set<String> FIELDS = Set.of("protocolVersion", "secret", "dataDir", "logLevel", "requestTimeoutMs",
-            "cacheDir");
+            "cacheDir", "parentPid");
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
     public enum LogLevel { ERROR, WARN, INFO, DEBUG }
@@ -101,7 +109,16 @@ public record Bootstrap(int protocolVersion, String secret, Path dataDir, LogLev
             }
             timeout = Duration.ofMillis(timeoutNode.asLong());
         }
-        return new Bootstrap(PROTOCOL_VERSION, secret.asString(), dataDir.normalize(), level, timeout, cacheDir.normalize());
+        long parentPid = 0;
+        JsonNode pidNode = root.get("parentPid");
+        if (pidNode != null) {
+            if (!pidNode.isIntegralNumber() || pidNode.asLong() < 1 || pidNode.asLong() > 0xFFFF_FFFFL) {
+                throw invalid("Bootstrap parentPid is invalid");
+            }
+            parentPid = pidNode.asLong();
+        }
+        return new Bootstrap(PROTOCOL_VERSION, secret.asString(), dataDir.normalize(), level, timeout, cacheDir.normalize(),
+                parentPid);
     }
 
     private static Path absolutePath(JsonNode node, String field) throws BootstrapException {

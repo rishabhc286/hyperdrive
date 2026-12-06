@@ -33,4 +33,5 @@ space, a real folder picker and real files in `%APPDATA%` / `%LOCALAPPDATA%`. Ba
 | 17 | Connect Dropbox again and copy a file | Works. A new key file appears in `cache-keys` and new `.hdc` files appear in the cache folder |
 | 18 | Search the `npm run dev` console output for `ya29.`, `sl.`, `refresh_token`, `code=`, `state=` | Nothing found (the cleanup line shows counts only) |
 
-**Not covered here:** uninstall cleanup (Batch 17), long-running and network-loss tests (Batch 16).
+**Not covered here:** uninstall cleanup (Batch 18), and the cache-during-a-read, low-disk and network-loss cases of
+[reliability-checklist.md](reliability-checklist.md) (Batch 17).
