@@ -60,18 +60,19 @@ function javaMajor(jdk) {
 
 async function winfspMsi(target) {
   const given = arg('--winfsp-msi');
+  // The bytes are checked against the pinned SHA-256 BEFORE anything is written, so an unexpected
+  // download (or file) never lands in the staging folder.
+  let bytes;
   if (given) {
-    cpSync(need(resolve(given), 'the --winfsp-msi file'), target);
+    bytes = readFileSync(need(resolve(given), 'the --winfsp-msi file'));
   } else {
     const response = await fetch(WINFSP.url);
     if (!response.ok) throw new Error(`WinFsp download failed: HTTP ${response.status}`);
-    writeFileSync(target, Buffer.from(await response.arrayBuffer()));
+    bytes = Buffer.from(await response.arrayBuffer());
   }
-  const got = sha256(target);
-  if (got !== WINFSP.sha256) {
-    rmSync(target, { force: true });
-    throw new Error(`WinFsp MSI checksum mismatch: ${got}`);
-  }
+  const got = createHash('sha256').update(bytes).digest('hex');
+  if (got !== WINFSP.sha256) throw new Error(`WinFsp MSI checksum mismatch: ${got}`);
+  writeFileSync(target, bytes);
 }
 
 /** META-INF/LICENSE and NOTICE of every library inside the agent jar (Apache-2.0 asks for them). */
