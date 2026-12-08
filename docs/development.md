@@ -111,7 +111,7 @@ The first configure downloads nlohmann/json 3.11.3 source (pinned by SHA-256). T
 | --- | --- |
 | `.\mvnw.cmd verify` | Compile (Java 21 bytecode) and run all tests; database tests need Docker |
 | `.\mvnw.cmd spring-boot:run` | Run on `127.0.0.1:18080` (health-only unless `SPRING_PROFILES_ACTIVE=auth`) |
-| `.\mvnw.cmd package` then `java -jar target\hyperdrive-backend-0.1.0-SNAPSHOT.jar` | Run the packaged jar |
+| `.\mvnw.cmd package` then `java -jar target\hyperdrive-backend-0.1.0.jar` | Run the packaged jar |
 
 - **Versions:** Spring Boot **4.2.0** (Spring Security 7.2), Java release **21**
   (`maven-enforcer-plugin` requires JDK 21+).
