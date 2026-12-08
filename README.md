@@ -9,6 +9,10 @@ HyperDrive is a Windows desktop application, in early development, that will bri
 Files will stream on demand in 4 MiB chunks and be cached on the local disk, so they don't need
 to be downloaded in full first.
 
+> **Trying it (friends beta, v0.1.0):** install and use steps are in
+> [docs/beta-install.md](docs/beta-install.md). The installer is unsigned, and Google Drive is invite-only
+> until Google approves the app.
+
 > **Status: read-only browsing and a read-only virtual drive (development builds).** You can sign
 > in with Google (which creates a HyperDrive account), choose a username, then **separately**
 > connect Google Drive and Dropbox accounts and browse them in one "All storage" view. A local
