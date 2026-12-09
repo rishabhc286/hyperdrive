@@ -15,13 +15,21 @@ export interface StreamingSettingsView {
   readonly tailPrefetch: boolean;
 }
 
+/** Batch 25 (owner-approved): read further ahead so videos near the line's speed keep a cushion. */
 export const DEFAULT_STREAMING_SETTINGS: StreamingSettingsView = {
   enabled: true,
-  bufferBytesPerHandle: 64 * MIB,
-  bufferBytesTotal: 256 * MIB,
-  readAheadBytes: 16 * MIB,
+  bufferBytesPerHandle: 128 * MIB,
+  bufferBytesTotal: 384 * MIB,
+  readAheadBytes: 48 * MIB,
   tailPrefetch: true
 };
+
+/** The defaults before Batch 25: saved settings still equal to them move to the new defaults. */
+export const PREVIOUS_DEFAULT_STREAMING_SIZES = {
+  bufferBytesPerHandle: 64 * MIB,
+  bufferBytesTotal: 256 * MIB,
+  readAheadBytes: 16 * MIB
+} as const;
 
 export const STREAMING_BOUNDS = {
   perHandle: { min: 8 * MIB, max: 256 * MIB },
@@ -54,14 +62,33 @@ export function isValidStreamingSettings(value: unknown): value is StreamingSett
   );
 }
 
-/** Settings saved before Batch 10.7 have no tailPrefetch: they keep their values with the default (on). */
+/**
+ * Settings saved before Batch 10.7 have no tailPrefetch: they keep their values with the default (on).
+ * Batch 25: sizes still equal to the old defaults (never changed by the user) become the new defaults;
+ * on/off choices are kept, and sizes the user picked are kept as they are.
+ */
 export function normalizeStoredStreamingSettings(value: unknown): StreamingSettingsView | null {
-  if (isValidStreamingSettings(value)) return value;
-  if (typeof value === 'object' && value !== null && !('tailPrefetch' in value)) {
+  let valid: StreamingSettingsView | null = null;
+  if (isValidStreamingSettings(value)) valid = value;
+  else if (typeof value === 'object' && value !== null && !('tailPrefetch' in value)) {
     const upgraded = { ...(value as Record<string, unknown>), tailPrefetch: true };
-    if (isValidStreamingSettings(upgraded)) return upgraded;
+    if (isValidStreamingSettings(upgraded)) valid = upgraded;
   }
-  return null;
+  if (!valid) return null;
+  const old = PREVIOUS_DEFAULT_STREAMING_SIZES;
+  if (
+    valid.bufferBytesPerHandle === old.bufferBytesPerHandle &&
+    valid.bufferBytesTotal === old.bufferBytesTotal &&
+    valid.readAheadBytes === old.readAheadBytes
+  ) {
+    return {
+      ...valid,
+      bufferBytesPerHandle: DEFAULT_STREAMING_SETTINGS.bufferBytesPerHandle,
+      bufferBytesTotal: DEFAULT_STREAMING_SETTINGS.bufferBytesTotal,
+      readAheadBytes: DEFAULT_STREAMING_SETTINGS.readAheadBytes
+    };
+  }
+  return valid;
 }
 
 /** Agent process lifetime counters (reset when the agent restarts). */

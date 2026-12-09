@@ -29,6 +29,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import com.hyperdrive.agent.read.ChunkCache;
 import com.hyperdrive.agent.read.CredentialRegistry;
+import com.hyperdrive.agent.read.GoogleVersionCheck;
 import com.hyperdrive.agent.read.ProviderEndpoints;
 import com.hyperdrive.agent.read.ProviderMetadata;
 import com.hyperdrive.agent.read.ProviderReader;
@@ -157,6 +158,11 @@ public final class Agent {
         System.setProperty("sun.net.httpserver.maxReqTime", Long.toString(seconds));
         System.setProperty("sun.net.httpserver.maxRspTime", Long.toString(seconds));
         System.setProperty("sun.net.httpserver.maxReqHeaders", "64");
+        // Batch 25: keep idle provider connections for 2 minutes (JDK default 30 s) so a pause in playback
+        // doesn't cost a new TCP + TLS handshake (~0.4-0.8 s measured live). Read when the client initializes.
+        if (System.getProperty("jdk.httpclient.keepalive.timeout") == null) {
+            System.setProperty("jdk.httpclient.keepalive.timeout", "120");
+        }
 
         DataDirectoryLock lock;
         try {
@@ -184,6 +190,8 @@ public final class Agent {
                 reads = new ReadService(credentials, provider, cache);
                 broker = new CredentialBroker(credentials, clock);
                 providerMetadata = new ProviderMetadata(endpoints, Duration.ofSeconds(5), Duration.ofSeconds(20), sleeper);
+                // Batch 25 (ADR 0015, owner-approved): Google chunks are cached after a later version check.
+                cache.googleVersionCheck(new GoogleVersionCheck(providerMetadata::get));
                 // Batch 14: direct (model C) mounts read metadata from the providers; grant mounts from the backend.
                 MetadataSource source = new MountMetadataSource(metadataSource, providerMetadata, broker, credentials);
                 vfsReads = new VfsReadService(reads, broker, source, clock);

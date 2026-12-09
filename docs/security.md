@@ -424,6 +424,24 @@ Windows users and offline disk access, **not** against software running as the s
   the encrypted cache after their handles closed (same admission, same per-user/account key, purge
   generation checks unchanged); cancelled on unmount, new mount, disconnect and logout.
 
+## Faster seeks, Google cache, warm connections (Batch 25, ADR 0015)
+
+- **Google chunks in the encrypted cache (owner-approved rule change):** same encryption, keys, budget,
+  purge and per-user/account isolation as Dropbox chunks. A Google chunk is stored only after a
+  `files.get` that **started after** its last byte arrived reports the same `headRevisionId`, size and
+  `canDownload`; any failure means "not stored". Residual risk (stated in ADR 0015): a same-size upload
+  that is deleted again while a chunk downloads could store that upload's bytes under the earlier
+  revision. A cache hit is still not an access check (as for Dropbox, see above).
+- **Warm-up requests:** at a file open after 20 s of provider idleness the agent sends 2 requests to the
+  provider's content host with **no Authorization header, no file id, no range and no Dropbox argument**,
+  and discards the 4xx error body. They carry nothing about the user; a test asserts it
+  (`ProviderReaderWarmTest`, `DirectMountApiTest`). Idle provider connections are kept up to 120 s.
+- **Reads from the player's position:** a streaming read inside an uncached chunk is fetched from its
+  offset with the same checks (Dropbox `rev:` pinned and confirmed) and not cached. Dropbox handles of
+  the same file and revision share one memory buffer (ADR 0008 rules; revision is part of the key).
+- **Memory:** read-ahead defaults raised to 48 MiB (128 MiB per file, 384 MiB total); plaintext stays in
+  the Java heap and is dropped on close, as before.
+
 ## Batch 11 review (2026-11-29)
 
 Scope: the read path end to end (VFS ↔ agent IPC, agent → provider, names and paths, cache,

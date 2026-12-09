@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -147,19 +148,88 @@ class CacheApiTest {
     }
 
     @Test
-    void googleReadsBypassTheCacheWithAnExplicitReason() throws Exception {
+    void googleReadsWithoutAHeadRevisionBypassTheCacheWithAnExplicitReason() throws Exception {
         session(key, true);
         byte[] content = bytes(C + 10);
         providers.files.put("g1", content);
-        HttpResponse<byte[]> r = read(driveHandle(), "g1", 0, 100, content.length, "headRev1");
+        HttpResponse<byte[]> r = read(driveHandle(), "g1", 0, 100, content.length, null);
         assertThat(r.statusCode()).isEqualTo(200);
         assertThat(h(r, "X-HyperDrive-Cache")).isEqualTo("bypass");
-        assertThat(h(r, "X-HyperDrive-Cache-Bypass")).isEqualTo("provider_not_version_bound");
+        assertThat(h(r, "X-HyperDrive-Cache-Bypass")).isEqualTo("version_unknown");
         assertThat(h(r, "X-HyperDrive-Provider-Bytes")).isEqualTo("100"); // exactly the request, no amplification
         assertThat(providers.seen.get(0).range()).isEqualTo("bytes=0-99");
         JsonNode status = jsonText(agent.get(port, "/local/v1/cache/status", "Bearer " + agent.secret, Map.of()));
         assertThat(status.get("entryCount").asInt()).isZero();
-        assertThat(status.get("bypasses").get("provider_not_version_bound").asLong()).isEqualTo(1);
+        assertThat(status.get("bypasses").get("version_unknown").asLong()).isEqualTo(1);
+    }
+
+    /** Batch 25 (ADR 0015): a Google chunk is stored only after a version check that started after it arrived. */
+    @Test
+    void googleChunksAreCachedOnlyAfterALaterVersionCheckConfirmsTheRevision() throws Exception {
+        session(key, true);
+        byte[] content = bytes(C + 10);
+        providers.files.put("g2", content);
+        providers.googleRevs.put("g2", "headRev1");
+        String handle = driveHandle();
+        HttpResponse<byte[]> miss = read(handle, "g2", 100, 1000, content.length, "headRev1");
+        assertThat(miss.statusCode()).as(new String(miss.body(), StandardCharsets.UTF_8)).isEqualTo(200);
+        assertThat(miss.body()).isEqualTo(java.util.Arrays.copyOfRange(content, 100, 1100));
+        assertThat(h(miss, "X-HyperDrive-Cache")).isEqualTo("miss");
+        assertThat(h(miss, "X-HyperDrive-Provider-Bytes")).isEqualTo(Integer.toString(C)); // the whole aligned chunk
+        JsonNode status = awaitStatus(s -> s.get("entryCount").asInt() == 1);
+        assertThat(status.get("counters").get("googleConfirmed").asLong()).isEqualTo(1);
+        // The metadata check came after the content request (it confirms bytes that had already arrived).
+        List<String> paths = providers.seen.stream().map(FakeProviders.Seen::path).toList();
+        int content0 = indexOf(paths, p -> p.contains("alt=media") && p.contains("/g2"));
+        int check = indexOf(paths, p -> p.contains("fields=") && p.contains("/g2"));
+        assertThat(content0).isGreaterThanOrEqualTo(0);
+        assertThat(check).isGreaterThan(content0);
+
+        int requests = providers.seen.size();
+        HttpResponse<byte[]> hit = read(handle, "g2", 200, 1000, content.length, "headRev1");
+        assertThat(hit.body()).isEqualTo(java.util.Arrays.copyOfRange(content, 200, 1200));
+        assertThat(h(hit, "X-HyperDrive-Cache")).isEqualTo("hit");
+        assertThat(h(hit, "X-HyperDrive-Provider-Bytes")).isEqualTo("0");
+        assertThat(providers.seen).hasSize(requests);
+        assertThat(h(hit, "X-HyperDrive-Revision-Pinned")).isNotEqualTo("true"); // Google is checked, never pinned
+        assertThat(agent.allOutput()).doesNotContain(key).doesNotContain(FakeProviders.GOOGLE_TOKEN);
+    }
+
+    @Test
+    void aGoogleChunkIsNotCachedWhenTheFileChangedMeanwhile() throws Exception {
+        session(key, true);
+        byte[] content = bytes(C + 10);
+        providers.files.put("g3", content);
+        providers.googleRevs.put("g3", "headRev2"); // the file is already at another revision
+        String handle = driveHandle();
+        HttpResponse<byte[]> r = read(handle, "g3", 0, 1000, content.length, "headRev1");
+        assertThat(r.statusCode()).isEqualTo(200);
+        JsonNode status = awaitStatus(s -> s.get("counters").get("googleUnconfirmed").asLong() == 1);
+        assertThat(status.get("entryCount").asInt()).isZero();
+        HttpResponse<byte[]> again = read(handle, "g3", 0, 1000, content.length, "headRev1");
+        assertThat(h(again, "X-HyperDrive-Cache")).isEqualTo("miss"); // never served from the cache
+    }
+
+    private JsonNode awaitStatus(java.util.function.Predicate<JsonNode> done) throws Exception {
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        JsonNode status;
+        do {
+            status = jsonText(agent.get(port, "/local/v1/cache/status", "Bearer " + agent.secret, Map.of()));
+            if (done.test(status)) {
+                return status;
+            }
+            Thread.sleep(20);
+        } while (System.nanoTime() < until);
+        return status;
+    }
+
+    private static int indexOf(List<String> list, java.util.function.Predicate<String> p) {
+        for (int i = 0; i < list.size(); i++) {
+            if (p.test(list.get(i))) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     @Test

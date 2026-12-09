@@ -7,7 +7,8 @@
   with the installer (Batch 18; numbered 17 before 2026-12-06).
 - **Builds on:** [ADR 0003](0003-cache-consistency-and-key-lifecycle.md) and [cache.md](../cache.md).
   Cache eligibility does not change: Google reads stay uncached, and Dropbox chunks are cached
-  only for `rev:`-pinned reads confirmed by `Dropbox-API-Result`.
+  only for `rev:`-pinned reads confirmed by `Dropbox-API-Result`. (Batch 25, [ADR 0015](0015-faster-seeks-google-cache-and-warm-connections.md): Google chunks of
+  files with a head revision id are now cached after a later version check.)
 - **Evidence of today's behaviour:** [batch-13-findings.md](../batch-13-findings.md#3-cache-limit-and-clear-cache).
 
 ## What exists today (verified by reading the code)

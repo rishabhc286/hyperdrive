@@ -369,3 +369,30 @@ syncs or upload overnight, avoid the VPN while streaming.
 
 Diagnostic mistake recorded: PowerShell `Test-Path` treats the `[…]` in account folder names as
 a wildcard; use `-LiteralPath` (or node) when checking paths on the drive.
+
+## Batch 25: faster start and seek (ADR 0015, 2026-12-09)
+
+Owner report: videos from H: were slow to start and lagged. Design and reasons:
+[ADR 0015](adr/0015-faster-seeks-google-cache-and-warm-connections.md).
+
+**Fake provider only** (`vfs/tests/vlc-seek-check.mjs`, real WinFsp drive + VLC real frames, cold, 1 s
+provider latency, 1.9 MiB/s, new `HD_SHARED=1` = one shared line for all responses; Big Buck Bunny
+index-at-start / index-at-end, seek to 298 s). "Before" = current main (`85c6f92`) with the same fixture
+(worktree), "after" = branch `batch-25-playback-speed`. Time to the first real picture, in seconds;
+VLC itself adds about 1 s and varies by about 1 s between runs.
+
+| | Before (2 rounds × 2 videos) | After (3 rounds × 2 videos) |
+| --- | --- | --- |
+| Google start | 2.42 – 2.53 | 2.21 – 2.53 (one outlier 4.23: every read answered at once, the delay was in VLC) |
+| Google after a jump | 1.51 – 2.82 | 1.52 – 2.94 |
+| Dropbox start | 5.53 – 6.02 | 2.32 – 2.73 |
+| Dropbox after a jump | 7.43 – 7.50 | 1.61 – 2.12 |
+
+- Dropbox gains the most: no wait for the head of a 4 MiB chunk, and VLC's reopens share the buffer.
+- Google on the fake line was already close to one provider round trip (+ VLC); its gains are the
+  warm connection (live only: the fake has no TLS setup) and the encrypted cache for replays and seeks
+  back.
+- Same run: fixture-mount 24/24, agent-mount 13/13, content-mount 44/44 (byte-exact), app-compat 0
+  failed, reliability 0 failed; agent tests 215, desktop tests 379.
+- **Live: not executed yet** (needs the owner to restart the app, then Clear cache → Unmount → Mount and
+  `video-bench.mjs`).

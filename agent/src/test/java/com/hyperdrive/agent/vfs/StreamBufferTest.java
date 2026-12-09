@@ -353,7 +353,7 @@ class StreamBufferTest {
 
     @Test
     void settingsAreValidatedWithinBounds() throws Exception {
-        assertThat(StreamingSettings.validated(true, 64L * MiB, 256L * MiB, 16L * MiB)).isEqualTo(StreamingSettings.DEFAULTS);
+        assertThat(StreamingSettings.validated(true, 128L * MiB, 384L * MiB, 48L * MiB)).isEqualTo(StreamingSettings.DEFAULTS); // Batch 25 defaults
         assertThat(StreamingSettings.validated(false, 8L * MiB, 32L * MiB, 0).enabled()).isFalse();
         for (long[] bad : new long[][] {{4L * MiB, 256L * MiB, 0}, {512L * MiB, 1024L * MiB, 0}, {64L * MiB, 2048L * MiB, 0},
                 {64L * MiB, 32L * MiB, 0}, {64L * MiB, 256L * MiB, 128L * MiB}, {16L * MiB, 256L * MiB, 16L * MiB},

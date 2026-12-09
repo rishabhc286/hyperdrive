@@ -41,9 +41,10 @@ has a GitHub build attestation (`gh attestation verify <file> --repo rishabhc286
   (default `H:`; the letter can be changed).
 - **Opens files on demand** in pieces of at most 4 MiB, with read-ahead for videos and other files read
   from start to end, so playback can start before the whole file has arrived.
-- **Encrypted local cache** for Dropbox (AES-256-GCM, key protected by Windows; size, folder and Off in
-  Settings; pauses when the disk is low). Google Drive reads are never cached, because Google can't pin a
-  read to one file version.
+- **Encrypted local cache** for Dropbox and Google Drive (AES-256-GCM, key protected by Windows; size,
+  folder and Off in Settings; pauses when the disk is low). Google pieces are stored only after a check
+  made after the download confirms the file's version is unchanged
+  ([ADR 0015](docs/adr/0015-faster-seeks-google-cache-and-warm-connections.md)).
 - **Disconnect** removes an account from this PC (its saved access and cache). **Remove HyperDrive's access
   at Dropbox** also cancels the permission at Dropbox; for Google, the app links to your Google Account page.
 - Plain-language app with light and dark themes, keyboard and screen-reader support, and a redacted support

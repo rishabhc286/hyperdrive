@@ -118,7 +118,7 @@ above. **No backend and no Docker are needed.**
 | 3 | Files → the Dropbox account → `HyperDrive-test-files\HD-Test` | Files listed, with sizes |
 | 4 | **Verify file read** on a test file twice | SHA-256 equals `SHA256-manifest.txt`; second read is a cache hit (Dropbox) |
 | 5 | Turn on drive H: (Home), open `H:\<Dropbox account>\HyperDrive-test-files\HD-Test\` and copy a file out | Copy matches the manifest |
-| 6 | **Connect Google Drive** with a test user, approve (keep the Drive permission ticked) | Account appears; browsing and Verify read work (Google: never cached) |
+| 6 | **Connect Google Drive** with a test user, approve (keep the Drive permission ticked) | Account appears; browsing and Verify read work (Google: cached after a version check since Batch 25) |
 | 7 | Connect Google again, **untick** the Drive permission | "Google Drive access wasn’t granted…", nothing added |
 | 8 | Start a connection, then **Cancel** in the app | Shows cancelled; finishing in the browser afterwards adds nothing |
 | 9 | Start a connection and **deny** in the browser | "Access wasn’t allowed…" |

@@ -6,10 +6,11 @@ import com.hyperdrive.agent.read.ReadException;
  * Batch 10.5 (ADR 0006): limits of the memory-only read buffer and of sequential read-ahead for
  * mounted reads. Validated bounds; the desktop sends them, the agent enforces them.
  *
- * <p>Defaults, from the Batch 10.5 measurements (~1 s per provider request, ~1.9 MiB/s line):
- * a 16 MiB read-ahead window is ~8 s of transfer, enough to hide the per-request wait for video
- * bitrates up to the line rate; 64 MiB per open file holds that window plus recently read ranges
- * (players seek back); 256 MiB in total serves ~4 concurrent streams.
+ * <p>Defaults, from the Batch 10.5 measurements (~1 s per provider request, ~1.9 MiB/s line), raised in
+ * Batch 25 (owner-approved): a 48 MiB read-ahead window is ~25 s of transfer at line rate, so a video
+ * whose bitrate is close to the line keeps a cushion through short slowdowns; 128 MiB per open file
+ * holds that window plus recently read ranges (players seek back); 384 MiB in total serves ~3 streams.
+ * (Batch 10.5 defaults were 16 / 64 / 256 MiB.)
  *
  * @param enabled              false = the Batch 9/10 path exactly (no buffer, no read-ahead)
  * @param bufferBytesPerHandle memory for one open file's buffered ranges
@@ -31,7 +32,7 @@ public record StreamingSettings(boolean enabled, long bufferBytesPerHandle, long
     public static final long MIN_TOTAL = 32 * MiB;
     public static final long MAX_TOTAL = 1024 * MiB;
     public static final long MAX_READ_AHEAD = 64 * MiB;
-    public static final StreamingSettings DEFAULTS = new StreamingSettings(true, 64 * MiB, 256 * MiB, 16 * MiB, true);
+    public static final StreamingSettings DEFAULTS = new StreamingSettings(true, 128 * MiB, 384 * MiB, 48 * MiB, true);
 
     /** Validates; throws {@code invalid_request} for anything out of bounds or inconsistent. */
     public static StreamingSettings validated(boolean enabled, long perHandle, long total, long readAhead)

@@ -16,7 +16,9 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
@@ -24,8 +26,14 @@ import java.util.function.Consumer;
  * The encrypted 4 MiB chunk cache in front of {@link RangeReader} (Batch 7; see docs/cache.md).
  *
  * <p>Only reads whose content request <b>enforces</b> a revision and whose response <b>confirms</b>
- * it are admitted: today that is Dropbox {@code rev:} reads with a matching {@code Dropbox-API-Result}.
- * Everything else uses the uncached path and gets a typed bypass reason.
+ * it are admitted: Dropbox {@code rev:} reads with a matching {@code Dropbox-API-Result}. Batch 25
+ * (ADR 0015): Google Drive chunks of a file with a head revision id are admitted only after a
+ * {@link VersionConfirmer} check that started after the chunk arrived reports that same revision and
+ * size. Everything else uses the uncached path and gets a typed bypass reason.
+ *
+ * <p>Batch 25: a read that starts inside a chunk that is neither cached nor being fetched is served
+ * by one exact provider request from the read's offset (not admitted: {@code partial_chunk}), so a
+ * player's seek never waits for the head of the chunk to download first.
  */
 public final class ChunkCache {
 
@@ -76,6 +84,52 @@ public final class ChunkCache {
 
     private final Consumer<String> log;
 
+    /** Batch 25: Google admission check (null = Google stays uncached, as before Batch 25). */
+    private volatile VersionConfirmer googleConfirmer;
+    /** Google chunks waiting for their version check (bounded; over the bound they are simply not cached). */
+    static final int MAX_PENDING_CONFIRMS = 8;
+    private final java.util.concurrent.atomic.AtomicInteger pendingConfirms = new java.util.concurrent.atomic.AtomicInteger();
+    private final ExecutorService confirmPool = Executors.newFixedThreadPool(2, r -> {
+        Thread t = new Thread(r, "agent-cache-confirm");
+        t.setDaemon(true);
+        return t;
+    });
+    private final AtomicLong googleConfirmed = new AtomicLong();
+    private final AtomicLong googleUnconfirmed = new AtomicLong();
+    private final AtomicLong partialChunkReads = new AtomicLong();
+    /**
+     * A read starting inside a chunk joins that chunk's running fetch only if the fetch has already
+     * delivered up to at most this far before the read's offset; otherwise it reads from its offset.
+     */
+    static final int JOIN_SLACK = 1024 * 1024;
+
+    /**
+     * Batch 25: after a read from inside a chunk, the whole chunk is fetched again later, in the background,
+     * so it can be cached (a replay or seek back then hits). At most this many wait; one runs at a time,
+     * only after no cache fetch ran for {@link #fillIdleNanos}, so it doesn't compete with playback.
+     */
+    static final int MAX_QUEUED_FILLS = 8;
+    private volatile long fillIdleNanos = 1_500_000_000L;
+    private final Map<String, Runnable> fillQueue = new LinkedHashMap<>(); // guarded by itself
+    private final AtomicInteger activeFetches = new AtomicInteger();
+    private volatile long lastFetchEnd = System.nanoTime();
+    private final AtomicLong completionFills = new AtomicLong();
+    private final ScheduledExecutorService fillTimer = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "agent-cache-fill");
+        t.setDaemon(true);
+        return t;
+    });
+
+    /** Tests: shorter quiet time before a queued fill starts. */
+    void fillIdleNanos(long nanos) {
+        this.fillIdleNanos = nanos;
+    }
+
+    /** Batch 25: enables Google Drive chunk caching with this version check (null disables it). */
+    public void googleVersionCheck(VersionConfirmer confirmer) {
+        this.googleConfirmer = confirmer;
+    }
+
     public ChunkCache(Path cacheRoot, RangeReader reader, Consumer<String> log) {
         this(cacheRoot, reader, log, DiskSpace.SYSTEM);
     }
@@ -90,6 +144,7 @@ public final class ChunkCache {
             return t;
         });
         store.scan();
+        fillTimer.scheduleWithFixedDelay(this::startQueuedFill, 250, 250, TimeUnit.MILLISECONDS);
     }
 
     // --- Session, budget, cleanup --------------------------------------------------------------
@@ -116,6 +171,7 @@ public final class ChunkCache {
         if (s != null && s.userId.equals(userId)) {
             session = null;
         }
+        dropQueuedFills();
         return store.purgeUser(tag, "logout");
     }
 
@@ -125,6 +181,7 @@ public final class ChunkCache {
         if (s == null) {
             throw new ReadException("cache_session_required", 409);
         }
+        dropQueuedFills(); // nothing queued before a clear or disconnect is stored after it
         return accountIdOrNull == null ? store.purgeUser(s.userTag, "clear")
                 : store.purgeAccount(s.userTag, s.crypto.accountTag(accountIdOrNull));
     }
@@ -146,11 +203,15 @@ public final class ChunkCache {
 
     public void shutdown() {
         session = null;
+        dropQueuedFills();
+        fillTimer.shutdownNow();
         pool.shutdownNow();
+        confirmPool.shutdownNow();
     }
 
     /** Batch 10.6: unmount / new mount: chunk fills nobody waits for are cancelled. */
     public void cancelOrphans() {
+        dropQueuedFills();
         for (SharedFetch f : orphans) {
             f.cancelOrphan();
             orphans.remove(f);
@@ -161,7 +222,7 @@ public final class ChunkCache {
 
     /** Null when the read may use the cache, else the bypass reason. */
     String bypassReason(Provider provider, String expectedRevision) {
-        if (provider == Provider.GOOGLE_DRIVE) {
+        if (provider == Provider.GOOGLE_DRIVE && googleConfirmer == null) {
             return "provider_not_version_bound";
         }
         if (expectedRevision == null) {
@@ -213,6 +274,17 @@ public final class ChunkCache {
         long last = (endExclusive - 1) / CHUNK_SIZE;
         String accountTag = s.crypto.accountTag(credential.accountId());
 
+        // Batch 25: a streaming read of part of one chunk (inside it, or its head when the rest of the chunk is
+        // already in the reader's memory) never waits for a whole-chunk download it doesn't need.
+        boolean wholeChunkRead = offset == first * CHUNK_SIZE && endExclusive == Math.min(size, (first + 1) * CHUNK_SIZE);
+        if (first == last && !wholeChunkRead && progress != null && progress.fromOffset()) {
+            Served direct = readInsideChunk(s, accountTag, credential, fileId, revision, size, offset, endExclusive,
+                    waiterCancel, progress);
+            if (direct != null) {
+                return direct;
+            }
+        }
+
         // Phase 1: hits are served now; misses join (or start) one shared fetch per chunk.
         List<Object> parts = new ArrayList<>();
         try {
@@ -243,6 +315,121 @@ public final class ChunkCache {
                     w.leave();
                 }
             }
+        }
+    }
+
+    /**
+     * Batch 25: a streaming read of part of chunk {@code offset / CHUNK_SIZE}. Null = use the shared chunk path
+     * (the chunk is cached, or a running fetch of it is about to deliver this offset). Otherwise exactly
+     * the requested range is read from the provider with the same version checks (Dropbox {@code rev:}
+     * pinned and confirmed), answered early through {@code progress}, and not cached.
+     */
+    private Served readInsideChunk(Session s, String accountTag, Credential credential, String fileId, String revision,
+            long size, long offset, long endExclusive, CancelToken cancel, ReadProgress progress) throws ReadException {
+        long index = offset / CHUNK_SIZE;
+        long chunkStart = index * CHUNK_SIZE;
+        int chunkLength = (int) Math.min(CHUNK_SIZE, size - chunkStart);
+        byte[] tag = s.crypto.chunkTag(s.userId, credential.accountId(), credential.provider().name(), fileId, revision,
+                size, CHUNK_SIZE, index);
+        String name = accountTag + "-" + CacheCrypto.hex(tag) + ".hdc";
+        if (store.contains(s.userTag, name)) {
+            return null;
+        }
+        SharedFetch running = inflight.get(s.userTag + "/" + name);
+        if (running != null && running.delivered() + JOIN_SLACK >= offset - chunkStart) {
+            return null;
+        }
+        ProviderReader.Result r;
+        activeFetches.incrementAndGet();
+        try {
+            r = reader.read(credential, fileId, offset, endExclusive - 1, size, revision, cancel, progress);
+        } finally {
+            fetchEnded();
+        }
+        int length = (int) (endExclusive - offset);
+        if (r.length() != length) {
+            throw new ReadException("invalid_provider_response", 502);
+        }
+        partialChunkReads.incrementAndGet();
+        queueFill(s, accountTag, name, tag, credential, fileId, revision, size, chunkStart, chunkLength);
+        misses.incrementAndGet();
+        bytesRequested.addAndGet(length);
+        providerBytes.addAndGet(length);
+        notAdmitted.incrementAndGet();
+        return new Served(r.data(), length, Outcome.MISS, null, "partial_chunk", length, 0, revision);
+    }
+
+    private void fetchEnded() {
+        lastFetchEnd = System.nanoTime();
+        activeFetches.decrementAndGet();
+    }
+
+    private void queueFill(Session s, String accountTag, String name, byte[] tag, Credential credential, String fileId,
+            String revision, long size, long chunkStart, int chunkLength) {
+        String key = s.userTag + "/" + name;
+        synchronized (fillQueue) {
+            if (fillQueue.containsKey(key) || fillQueue.size() >= MAX_QUEUED_FILLS) {
+                return;
+            }
+            fillQueue.put(key, () -> startFill(s, accountTag, name, tag, credential, fileId, revision, size, chunkStart,
+                    chunkLength));
+        }
+    }
+
+    private void dropQueuedFills() {
+        synchronized (fillQueue) {
+            fillQueue.clear();
+        }
+    }
+
+    /** Timer: starts the oldest queued fill once no cache fetch has run for a while. */
+    private void startQueuedFill() {
+        try {
+            if (activeFetches.get() > 0 || System.nanoTime() - lastFetchEnd < fillIdleNanos) {
+                return;
+            }
+            Runnable next;
+            synchronized (fillQueue) {
+                var it = fillQueue.values().iterator();
+                if (!it.hasNext()) {
+                    return;
+                }
+                next = it.next();
+                it.remove();
+            }
+            next.run();
+        } catch (RuntimeException e) {
+            // never let the timer die; a fill that can't start is simply skipped
+        }
+    }
+
+    private void startFill(Session s, String accountTag, String name, byte[] tag, Credential credential, String fileId,
+            String revision, long size, long chunkStart, int chunkLength) {
+        if (session != s || credential.discarded || store.contains(s.userTag, name)) {
+            return; // logged out, disconnected, or cached meanwhile
+        }
+        String key = s.userTag + "/" + name;
+        SharedFetch fill = new SharedFetch(key, s, accountTag, name, tag, credential, fileId, revision, size, chunkStart,
+                chunkLength);
+        fill.keepForCache = true;
+        if (inflight.putIfAbsent(key, fill) != null) {
+            return; // a reader is fetching it already
+        }
+        orphans.add(fill); // cancelled like other reader-less fills on unmount or a new mount
+        completionFills.incrementAndGet();
+        activeFetches.incrementAndGet(); // counted from now, so the timer can't start a second one
+        try {
+            pool.execute(() -> {
+                try {
+                    fill.run();
+                } finally {
+                    fetchEnded();
+                }
+            });
+        } catch (RuntimeException e) {
+            fetchEnded();
+            inflight.remove(key, fill);
+            orphans.remove(fill);
         }
     }
 
@@ -482,17 +669,38 @@ public final class ChunkCache {
             }
         }
 
+        /** Validated bytes of this chunk received so far (0 before the response headers). */
+        int delivered() {
+            synchronized (listeners) {
+                return lastData == null ? 0 : lastAvailable;
+            }
+        }
+
         @Override
         public void run() {
             credential.inFlight.add(cancel); // disconnect/logout/re-delegation cancel the shared fetch
             try {
-                if (cancel.isCancelled()) {
+                if (cancel.isCancelled() || credential.discarded) {
                     throw new ReadException("cancelled", 409);
                 }
-                ProviderReader.Result r = reader.read(credential, fileId, chunkStart, chunkStart + chunkLength - 1, size,
-                        revision, cancel, this::progress);
+                ProviderReader.Result r;
+                activeFetches.incrementAndGet();
+                try {
+                    r = reader.read(credential, fileId, chunkStart, chunkStart + chunkLength - 1, size, revision, cancel,
+                            this::progress);
+                } finally {
+                    fetchEnded();
+                }
                 misses.incrementAndGet();
                 providerBytes.addAndGet(r.length());
+                if (credential.provider() == Provider.GOOGLE_DRIVE) {
+                    // Batch 25: answer the readers now; admission waits for a version check that starts
+                    // after this point (never before the bytes are complete), off the fetch thread.
+                    long arrived = System.nanoTime();
+                    result.complete(new ChunkData(r.data(), false, null, false));
+                    confirmThenAdmit(r, arrived);
+                    return;
+                }
                 String reason = admit(r);
                 if (reason != null) {
                     notAdmitted.incrementAndGet();
@@ -519,11 +727,49 @@ public final class ChunkCache {
          * revision is shortened to 4 characters; the range was already validated by the reader.
          */
         private String fetchEvidence(ProviderReader.Result r, String reason) {
-            String responseRev = r.revision() == null ? "absent" : r.revision().equals(revision) ? "match" : "mismatch";
+            String responseRev = credential.provider() == Provider.GOOGLE_DRIVE ? "checked-after"
+                    : r.revision() == null ? "absent" : r.revision().equals(revision) ? "match" : "mismatch";
             return "Cache chunk fetch: provider=" + credential.provider().name() + " requestedRev=" + shortRev(revision)
                     + " chunk=" + (chunkStart / CHUNK_SIZE) + " range=" + chunkStart + "-" + (chunkStart + chunkLength - 1)
                     + " validatedBytes=" + r.length() + " revisionPinned=" + r.revisionPinned()
                     + " responseRev=" + responseRev + " admission=" + (reason == null ? "stored" : reason);
+        }
+
+        /** Batch 25, Google: admitted only after a later metadata check confirms revision and size. */
+        private void confirmThenAdmit(ProviderReader.Result r, long arrived) {
+            VersionConfirmer confirmer = googleConfirmer;
+            if (confirmer == null || r.length() != chunkLength || pendingConfirms.incrementAndGet() > MAX_PENDING_CONFIRMS) {
+                if (confirmer != null && r.length() == chunkLength) {
+                    pendingConfirms.decrementAndGet();
+                }
+                notAdmitted.incrementAndGet();
+                log.accept(fetchEvidence(r, confirmer == null ? "provider_not_version_bound" : "confirm_busy"));
+                return;
+            }
+            try {
+                confirmPool.execute(() -> {
+                    try {
+                        String reason;
+                        if (cancel.isCancelled()) {
+                            reason = "cache_invalidated";
+                        } else if (!confirmer.confirm(credential, fileId, revision, size, arrived)) {
+                            googleUnconfirmed.incrementAndGet();
+                            reason = "revision_unconfirmed";
+                        } else {
+                            googleConfirmed.incrementAndGet();
+                            reason = store(r);
+                        }
+                        if (reason != null) {
+                            notAdmitted.incrementAndGet();
+                        }
+                        log.accept(fetchEvidence(r, reason));
+                    } finally {
+                        pendingConfirms.decrementAndGet();
+                    }
+                });
+            } catch (java.util.concurrent.RejectedExecutionException e) {
+                pendingConfirms.decrementAndGet(); // shutting down: not cached
+            }
         }
 
         /** Null when published; otherwise why the (valid, served) bytes were not cached. */
@@ -531,6 +777,11 @@ public final class ChunkCache {
             if (!r.revisionPinned() || r.revision() == null || !r.revision().equals(revision)) {
                 return "revision_unconfirmed"; // the response didn't prove the enforced revision
             }
+            return store(r);
+        }
+
+        /** Stores a chunk whose version has been proven (by the response, or by a later check for Google). */
+        private String store(ProviderReader.Result r) {
             if (r.length() != chunkLength) {
                 return "cache_error";
             }
@@ -572,6 +823,10 @@ public final class ChunkCache {
         counters.put("providerBytesFetched", providerBytes.get());
         counters.put("bytesServedFromCache", cacheBytes.get());
         counters.put("lowDiskSkips", snap.lowDiskSkips());
+        counters.put("googleConfirmed", googleConfirmed.get());
+        counters.put("googleUnconfirmed", googleUnconfirmed.get());
+        counters.put("partialChunkReads", partialChunkReads.get());
+        counters.put("completionFills", completionFills.get());
         Map<String, Long> byReason = new TreeMap<>();
         bypasses.forEach((k, v) -> byReason.put(k, v.get()));
         String disabled = session == null ? "cache_key_unavailable" : snap.budget() == 0 ? "cache_disabled"

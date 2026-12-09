@@ -48,6 +48,20 @@ public final class FixtureAgentMain {
      */
     private static volatile boolean networkDown;
     /**
+     * Batch 25: {@code network.sharedLine} = all responses share ONE line of {@code bytesPerSecond} (like a
+     * real home connection, where parallel requests add nothing); default false = each response gets the
+     * full rate on its own (the Batch 10.5 model, which flatters parallel requests).
+     */
+    private static volatile boolean sharedLine;
+    private static long lineFreeAtNanos;
+
+    /** Shared line: reserves the time {@code n} bytes take on the line and returns how long to wait. */
+    private static synchronized long reserveLine(int n) {
+        long now = System.nanoTime();
+        lineFreeAtNanos = Math.max(now, lineFreeAtNanos) + n * 1_000_000_000L / bytesPerSecond;
+        return lineFreeAtNanos - now;
+    }
+    /**
      * Test-only network model (spec "network": {latencyMs, bytesPerSecond, rateLimitEvery, retryAfterSeconds}): a fixed
      * delay before each content response's headers, a per-response bandwidth cap, and every N-th
      * content request answered 429 with Retry-After (0 = never). Lets fake-provider measurements
@@ -58,6 +72,8 @@ public final class FixtureAgentMain {
     private static volatile int rateLimitEvery;
     private static volatile int retryAfterSeconds = 1;
     private static final java.util.concurrent.atomic.AtomicLong contentRequests = new java.util.concurrent.atomic.AtomicLong();
+    /** Batch 25: Google files.get metadata requests (version checks), not counted as content. */
+    private static final java.util.concurrent.atomic.AtomicLong metadataRequests = new java.util.concurrent.atomic.AtomicLong();
     private static final java.util.concurrent.atomic.AtomicLong rateLimited = new java.util.concurrent.atomic.AtomicLong();
     private static final java.util.concurrent.atomic.AtomicLong bytesServed = new java.util.concurrent.atomic.AtomicLong();
     private static final java.util.concurrent.atomic.AtomicInteger inFlight = new java.util.concurrent.atomic.AtomicInteger();
@@ -95,6 +111,7 @@ public final class FixtureAgentMain {
         JsonNode net = spec.path("network");
         latencyMs = net.path("latencyMs").asLong(0);
         bytesPerSecond = net.path("bytesPerSecond").asLong(0);
+        sharedLine = net.path("sharedLine").asBoolean(false);
         rateLimitEvery = net.path("rateLimitEvery").asInt(0);
         retryAfterSeconds = Math.max(0, Math.min(3600, net.path("retryAfterSeconds").asInt(1)));
         System.err.println("[fixture] TEST-ONLY fixture provider: generated content, no Google/Dropbox access");
@@ -113,6 +130,27 @@ public final class FixtureAgentMain {
                 error(ex, 401, "{\"error\":{\"code\":401,\"errors\":[{\"reason\":\"authError\"}]}}");
             } else if (f == null || !"GOOGLE_DRIVE".equals(f.provider())) {
                 error(ex, 404, "{\"error\":{\"code\":404,\"errors\":[{\"reason\":\"notFound\"}]}}");
+            } else if (String.valueOf(ex.getRequestURI().getRawQuery()).contains("fields=")) {
+                // Batch 25: files.get metadata (the cache's after-download version check); not content.
+                metadataRequests.incrementAndGet();
+                Map<String, Object> meta = new java.util.LinkedHashMap<>();
+                meta.put("id", f.id());
+                meta.put("name", "fixture");
+                meta.put("mimeType", "application/octet-stream");
+                meta.put("size", Long.toString(f.size()));
+                meta.put("modifiedTime", "2026-11-01T10:00:00Z");
+                meta.put("trashed", false);
+                meta.put("capabilities", Map.of("canDownload", true));
+                if (f.rev() != null) {
+                    meta.put("headRevisionId", f.rev());
+                }
+                byte[] body = JSON.writeValueAsBytes(meta);
+                ex.getResponseHeaders().add("Content-Type", "application/json");
+                ex.sendResponseHeaders(200, body.length);
+                try (OutputStream out = ex.getResponseBody()) {
+                    out.write(body);
+                }
+                ex.close();
             } else {
                 serve(ex, f, Map.of());
             }
@@ -141,7 +179,7 @@ public final class FixtureAgentMain {
         });
         server.createContext("/fixture/stats", ex -> {
             byte[] ok = ("{\"contentRequests\":" + contentRequests.get() + ",\"rateLimited\":" + rateLimited.get()
-                    + ",\"bytesServed\":" + bytesServed.get() + ",\"maxInFlight\":" + maxInFlight.get() + "}")
+                    + ",\"bytesServed\":" + bytesServed.get() + ",\"maxInFlight\":" + maxInFlight.get() + ",\"metadataRequests\":" + metadataRequests.get() + "}")
                     .getBytes(StandardCharsets.UTF_8);
             ex.sendResponseHeaders(200, ok.length);
             try (OutputStream out = ex.getResponseBody()) {
@@ -242,7 +280,8 @@ public final class FixtureAgentMain {
                     bytesServed.addAndGet(n);
                     if (bytesPerSecond > 0) {
                         try {
-                            Thread.sleep(Math.max(0, n * 1000L / bytesPerSecond));
+                            long waitNanos = sharedLine ? reserveLine(n) : n * 1_000_000_000L / bytesPerSecond;
+                            Thread.sleep(Math.max(0, waitNanos / 1_000_000), (int) (Math.max(0, waitNanos) % 1_000_000));
                         } catch (InterruptedException e) {
                             Thread.currentThread().interrupt();
                             return;

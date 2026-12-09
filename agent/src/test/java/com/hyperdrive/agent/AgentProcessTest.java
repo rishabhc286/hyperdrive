@@ -66,6 +66,7 @@ class AgentProcessTest {
             assertThat(log).contains("Agent ready", "parent_closed").doesNotContain(secret);
         } finally {
             process.destroyForcibly();
+            process.waitFor(10, TimeUnit.SECONDS); // the temp dir is deleted next: the log must be closed
         }
     }
 
@@ -107,6 +108,7 @@ class AgentProcessTest {
             assertThat(seconds).as("the long poll ran to its own 25 s bound").isGreaterThanOrEqualTo(20);
         } finally {
             process.destroyForcibly();
+            process.waitFor(10, TimeUnit.SECONDS); // the temp dir is deleted next: the log must be closed
         }
     }
 

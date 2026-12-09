@@ -236,9 +236,13 @@ This is an **application contract**, not HTTP `Range` passthrough.
 Successful reads also carry:
 - `X-HyperDrive-Cache`: `hit`, `miss`, `partial`, `bypass` or `none`.
 - `X-HyperDrive-Cache-Bypass`: why the cache wasn't used (`provider_not_version_bound`,
-  `version_unknown`, `cache_key_unavailable` or `cache_disabled`).
+  `version_unknown`, `cache_key_unavailable` or `cache_disabled`). Since Batch 25 a Google read with a
+  head revision id is eligible; without one it is `version_unknown`.
 - `X-HyperDrive-Cache-Not-Admitted`: why fetched bytes weren't stored (`revision_unconfirmed`,
-  `cache_full`, `cache_invalidated`, `cache_error` or `cache_disabled`).
+  `cache_full`, `cache_invalidated`, `cache_error` or `cache_disabled`; Batch 25: `partial_chunk` for a
+  streaming read that started inside a chunk). Google chunks are admitted after the response (version check),
+  so a Google miss reports no not-admitted reason; the cache status counters `googleConfirmed` /
+  `googleUnconfirmed` and the agent log say what happened.
 - `X-HyperDrive-Provider-Bytes` and `X-HyperDrive-Cache-Bytes`.
 
 **Fetch size:** eligible misses fetch whole aligned 4 MiB chunks (at most two per read), while

@@ -62,7 +62,8 @@ provider, file id, size and revision **taken from the backend, never from the VF
   read uses `rev:<rev>` and the existing `Dropbox-API-Result` check, and may be answered by the
   Batch 7 cache under its unchanged rules. If that revision disappears the read fails
   (`not_found`/`file_changed`); it never switches to a newer revision.
-- **Google Drive:** `consistency: "google-unpinned"`, never cached. Every range is checked
+- **Google Drive:** `consistency: "google-unpinned"`, never cached (Batch 25, [ADR 0015](0015-faster-seeks-google-cache-and-warm-connections.md): chunks are
+  cached after a later version check; reads are still not pinned). Every range is checked
   against the open-time size via `Content-Range`'s total; a different size fails with
   `file_changed`. A same-size modification between two ranges is **not detectable** with the
   current design (Drive's media endpoint can't pin a revision); this is a documented limitation.

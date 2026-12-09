@@ -146,7 +146,7 @@ for (Windows' cache manager does its own read-ahead for buffered handles). Since
 | Provider | Per handle | Limits |
 | --- | --- | --- |
 | Dropbox | **Pinned** to the revision the backend reported at open (`consistency: dropbox-revision-pinned`); every read uses `rev:<rev>` and the `Dropbox-API-Result` check; cached chunks of that revision may answer | If the revision disappears, reads fail (`STATUS_FILE_INVALID`); never another revision |
-| Google Drive | **Not pinned** (`google-unpinned`), never cached; every range is checked against the open-time size via `Content-Range` | A modification that keeps the size is **not detected**: a long-open file could mix old and new bytes. A size change fails the read |
+| Google Drive | **Not pinned** (`google-unpinned`); cached since Batch 25 only after a later version check (ADR 0015); every range is checked against the open-time size via `Content-Range` | A modification that keeps the size is **not detected**: a long-open file could mix old and new bytes. A size change fails the read |
 
 A file that changed between the listing and the first read fails to open (`file_changed`), because
 Windows already shows the listing's size. Close and reopen the file after the folder refreshes

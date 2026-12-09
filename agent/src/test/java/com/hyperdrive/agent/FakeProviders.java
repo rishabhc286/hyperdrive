@@ -42,6 +42,8 @@ final class FakeProviders implements AutoCloseable {
     final Map<String, byte[]> files = new ConcurrentHashMap<>();
     final Map<String, Mode> modes = new ConcurrentHashMap<>();
     final Map<String, String> dropboxRevs = new ConcurrentHashMap<>();
+    /** Batch 25: Google head revision ids served by files.get (the cache's version check); absent = none. */
+    final Map<String, String> googleRevs = new ConcurrentHashMap<>();
     /** For Mode.STATUS: status, then body, then optional Retry-After; consumed one per request. */
     final List<Object[]> statusQueue = new CopyOnWriteArrayList<>();
     final List<Seen> seen = new CopyOnWriteArrayList<>();
@@ -73,8 +75,26 @@ final class FakeProviders implements AutoCloseable {
     private void google(HttpExchange ex) throws IOException {
         String id = URLDecoder.decode(ex.getRequestURI().getRawPath().substring("/drive/v3/files/".length()), StandardCharsets.UTF_8);
         record(ex, null);
-        if (!ex.getRequestHeaders().getFirst("Authorization").equals("Bearer " + GOOGLE_TOKEN)) {
+        if (!("Bearer " + GOOGLE_TOKEN).equals(ex.getRequestHeaders().getFirst("Authorization"))) {
             send(ex, 401, "{\"error\":{\"code\":401,\"errors\":[{\"reason\":\"authError\"}]}}".getBytes(StandardCharsets.UTF_8), Map.of());
+            return;
+        }
+        if (String.valueOf(ex.getRequestURI().getRawQuery()).contains("fields=")) {
+            byte[] content = files.get(id);
+            if (content == null) {
+                send(ex, 404, "{\"error\":{\"code\":404,\"errors\":[{\"reason\":\"notFound\"}]}}".getBytes(StandardCharsets.UTF_8), Map.of());
+                return;
+            }
+            Map<String, Object> meta = new java.util.LinkedHashMap<>();
+            meta.put("id", id);
+            meta.put("name", "f");
+            meta.put("mimeType", "application/octet-stream");
+            meta.put("size", Integer.toString(content.length));
+            meta.put("capabilities", Map.of("canDownload", true));
+            if (googleRevs.containsKey(id)) {
+                meta.put("headRevisionId", googleRevs.get(id));
+            }
+            send(ex, 200, JSON.writeValueAsBytes(meta), Map.of("Content-Type", "application/json"));
             return;
         }
         serve(ex, id, Map.of());
@@ -84,6 +104,7 @@ final class FakeProviders implements AutoCloseable {
         String arg = ex.getRequestHeaders().getFirst("Dropbox-API-Arg");
         record(ex, arg);
         if (!"POST".equals(ex.getRequestMethod()) || !("Bearer " + DROPBOX_TOKEN).equals(ex.getRequestHeaders().getFirst("Authorization"))) {
+            // (Batch 25: the agent's connection warm-up lands here too: no token, no file id.)
             send(ex, 401, "{\"error_summary\":\"invalid_access_token/\",\"error\":{\".tag\":\"invalid_access_token\"}}"
                     .getBytes(StandardCharsets.UTF_8), Map.of());
             return;

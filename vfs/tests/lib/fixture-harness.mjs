@@ -98,7 +98,7 @@ export async function startBackend(files, { missing = [], noOpenFields = [] } = 
 
 /** The real agent via its TEST-ONLY fixture entry point. */
 /**
- * `network` (fake provider only): {latencyMs, bytesPerSecond, rateLimitEvery}. `requestTimeoutMs`
+ * `network` (fake provider only): {latencyMs, bytesPerSecond, rateLimitEvery, sharedLine (Batch 25: one shared line)}. `requestTimeoutMs`
  * defaults to the desktop's real 5000 (Batch 10 lesson: 30000 hid the server-cutoff defect).
  */
 export async function startAgent(agentDir, files, tokens, { dataDir, network, logLevel = 'INFO', requestTimeoutMs = 5000 } = {}) {

@@ -148,12 +148,35 @@ final class StreamBuffer {
     }
 
     StreamBuffer(StreamPool pool, UUID account, long size, int unit, Fetcher fetcher, LateBytes late) {
+        this(pool, account, size, unit, 0, fetcher, late);
+    }
+
+    /**
+     * Batch 25: {@code align} (0 = none) is the encrypted cache's chunk size for files that can be cached.
+     * Requests never cross an aligned boundary; a fetch that starts on a boundary covers the whole chunk
+     * (so it can be cached); a fetch that starts inside a chunk begins where the application reads and
+     * covers at most {@link #DEEP_EXTRA} past the read (so a seek doesn't wait for the chunk's head).
+     */
+    StreamBuffer(StreamPool pool, UUID account, long size, int unit, long align, Fetcher fetcher, LateBytes late) {
+        if (align < 0 || (align > 0 && (align % unit != 0 || align > MAX_FETCH))) {
+            throw new IllegalArgumentException("align");
+        }
         this.pool = pool;
         this.account = account;
         this.size = size;
         this.unit = unit;
+        this.align = align;
         this.fetcher = fetcher;
         this.late = late;
+    }
+
+    /** Batch 25: a foreground fetch that starts inside a chunk covers at most this much past the read. */
+    static final long DEEP_EXTRA = 1024 * 1024;
+    private final long align;
+
+    /** End (exclusive) of the aligned chunk containing {@code offset}, capped at the file size. */
+    private long chunkEnd(long offset) {
+        return Math.min(size, (offset / align + 1) * align);
     }
 
     Served read(long offset, int length, CancelToken cancel) throws ReadException {
@@ -200,6 +223,8 @@ final class StreamBuffer {
                 for (Block b : created) {
                     drop(b, false);
                 }
+            } else if (align > 0 && !created.isEmpty()) {
+                extendForeground(created, end);
             }
         }
         if (unbuffered) {
@@ -214,7 +239,7 @@ final class StreamBuffer {
             // the validated prefix while the rest keeps arriving. Each group has its own token: this read's
             // cancellation (deadline, close) stops it only while the read still waits for it; close,
             // unmount and a remote change stop it through the buffer as before.
-            for (List<Block> group : groups(created)) {
+            for (List<Block> group : groups(created, align)) {
                 CancelToken token = new CancelToken();
                 synchronized (this) {
                     for (Block b : group) {
@@ -304,6 +329,33 @@ final class StreamBuffer {
         }
     }
 
+    /**
+     * Batch 25 (aligned buffers only): the last run of new blocks of this read is extended in the same
+     * request: to the end of its chunk when the run starts on a chunk boundary (a whole, cacheable chunk),
+     * else at most {@link #DEEP_EXTRA} past the read. Stops at a block that is already there or when the
+     * memory limits say no. The added blocks are foreground blocks nobody is waiting for yet.
+     */
+    private void extendForeground(List<Block> created, long readEnd) {
+        Block last = created.get(created.size() - 1);
+        long runStart = last.start;
+        for (int k = created.size() - 2; k >= 0; k--) {
+            Block b = created.get(k);
+            if (b.index + 1 != created.get(k + 1).index || b.start / align != last.start / align) {
+                break;
+            }
+            runStart = b.start;
+        }
+        long boundary = chunkEnd(last.start);
+        long target = runStart % align == 0 ? boundary : Math.min(boundary, readEnd + DEEP_EXTRA);
+        for (long i = last.index + 1; i * unit < target && !blocks.containsKey(i); i++) {
+            Block b = newBlock(i, false);
+            if (b == null) {
+                break;
+            }
+            created.add(b);
+        }
+    }
+
     private void fromBufferMiss(Block b) {
         if (b.failure != null) {
             drop(b, false);
@@ -360,7 +412,8 @@ final class StreamBuffer {
             return;
         }
         // A small window is split in two so both requests run at once; a grown one uses 4 MiB requests.
-        long perRequest = Math.max(unit, Math.min(MAX_FETCH, window / 2 / unit * unit));
+        // Batch 25, aligned buffers: one request per (rest of a) chunk, so whole chunks can be cached.
+        long perRequest = align > 0 ? MAX_FETCH : Math.max(unit, Math.min(MAX_FETCH, window / 2 / unit * unit));
         List<List<Block>> toFetch = new ArrayList<>();
         synchronized (this) {
             if (closed || broken != null) {
@@ -370,7 +423,7 @@ final class StreamBuffer {
             // when the current block has at most AHEAD_DEFER_BYTES left to arrive (about one provider
             // wait at line rate), so its first byte lands about when the current one completes.
             Block current = from > 0 ? blocks.get((from - 1) / unit) : null;
-            if (current != null && !current.finished && current.length - current.filled > AHEAD_DEFER_BYTES) {
+            if (current != null && !current.finished && remainingInRequest(current) > AHEAD_DEFER_BYTES) {
                 pool.readAheadDeferrals.incrementAndGet();
                 return;
             }
@@ -388,7 +441,10 @@ final class StreamBuffer {
                 List<Block> group = new ArrayList<>();
                 long bytes = 0;
                 CancelToken token = new CancelToken();
-                while (i <= lastIndex && !blocks.containsKey(i) && bytes + unitLength(i) <= perRequest) {
+                // Aligned: the group runs to its chunk's end even past the window (a whole chunk is cacheable).
+                long groupLast = align > 0 ? (chunkEnd(i * unit) - 1) / unit : lastIndex;
+                while (i <= groupLast && !blocks.containsKey(i) && bytes + unitLength(i) <= perRequest
+                        && (align == 0 || group.isEmpty() || (i * unit) % align != 0)) {
                     Block b = newBlock(i, true);
                     if (b == null) {
                         break;
@@ -463,6 +519,11 @@ final class StreamBuffer {
                 synchronized (StreamBuffer.this) {
                     return group.stream().anyMatch(b -> b.used);
                 }
+            }
+
+            @Override
+            public boolean fromOffset() {
+                return align > 0;
             }
 
             @Override
@@ -616,14 +677,26 @@ final class StreamBuffer {
         }
     }
 
-    /** Consecutive new blocks become one request each, at most 4 MiB. */
-    private static List<List<Block>> groups(List<Block> created) {
+    /** Remaining bytes of the request {@code b} belongs to (blocks of one request share its token). */
+    private long remainingInRequest(Block b) {
+        long left = 0;
+        for (Block x : blocks.values()) {
+            if (x.cancel == b.cancel && !x.finished) {
+                left += x.length - x.filled;
+            }
+        }
+        return b.cancel == null ? b.length - b.filled : left;
+    }
+
+    /** Consecutive new blocks become one request each, at most 4 MiB, never across an aligned boundary. */
+    private static List<List<Block>> groups(List<Block> created, long align) {
         List<List<Block>> out = new ArrayList<>();
         List<Block> current = new ArrayList<>();
         long bytes = 0;
         for (Block b : created) {
             boolean adjacent = !current.isEmpty() && current.get(current.size() - 1).index + 1 == b.index;
-            if (!current.isEmpty() && (!adjacent || bytes + b.length > MAX_FETCH)) {
+            boolean boundary = align > 0 && b.start % align == 0;
+            if (!current.isEmpty() && (!adjacent || boundary || bytes + b.length > MAX_FETCH)) {
                 out.add(current);
                 current = new ArrayList<>();
                 bytes = 0;

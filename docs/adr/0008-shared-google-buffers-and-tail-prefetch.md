@@ -1,5 +1,7 @@
 # ADR 0008: Shared Google buffers for open handles, and video tail prefetch
 
+> **Amended by [ADR 0015](0015-faster-seeks-google-cache-and-warm-connections.md) (Batch 25):** Dropbox handles share buffers too (the key now includes the revision for both providers); the Dropbox tail prefetch is the last 1 MiB (was the whole last 4 MiB chunk).
+
 Status: accepted (Batch 10.7), both approved by the user with conditions (2026-11-29). Amends
 ADR 0006 (one buffer per handle; no prefetching beyond sequential read-ahead). ADR 0003 cache rules,
 ADR 0007 behavior and every version check are unchanged.

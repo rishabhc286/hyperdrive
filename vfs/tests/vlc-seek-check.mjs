@@ -24,7 +24,7 @@ const vlc = execFileSync('powershell', ['-NoProfile', '-Command', "(Get-ItemProp
 const tokens = { google: `g-${randomBytes(16).toString('hex')}`, dropbox: `d-${randomBytes(16).toString('hex')}` };
 const size = statSync(video).size;
 const FILES = [
-  { account: DRIVE, id: 'gvid', name: `g-${basename(video)}`, provider: 'GOOGLE_DRIVE', size, rev: null, source: video },
+  { account: DRIVE, id: 'gvid', name: `g-${basename(video)}`, provider: 'GOOGLE_DRIVE', size, rev: process.env.HD_GOOGLE_NO_REV ? null : 'gHeadRev0001', source: video }, // Batch 25: real Drive files have a headRevisionId
   { account: BOX, id: 'id:vid', name: `d-${basename(video)}`, provider: 'DROPBOX', size, rev: 'abc1234567', source: video }
 ];
 
@@ -96,7 +96,7 @@ async function measured(label, run) {
 }
 
 const backend = await startBackend(FILES);
-const agent = await startAgent(agentDir, FILES, tokens, { network: { latencyMs: Number(process.env.HD_LATENCY ?? 1000), bytesPerSecond: Number(process.env.HD_BPS ?? Math.round(1.9 * 1024 * 1024)) }, logLevel: process.env.HD_LOG ?? 'INFO' });
+const agent = await startAgent(agentDir, FILES, tokens, { network: { latencyMs: Number(process.env.HD_LATENCY ?? 1000), bytesPerSecond: Number(process.env.HD_BPS ?? Math.round(1.9 * 1024 * 1024)), sharedLine: process.env.HD_SHARED === '1' }, logLevel: process.env.HD_LOG ?? 'INFO' });
 const state = await mountAndPump(agent, backend, tokens);
 await agent.admin('/local/v1/cache/session', { userId: '22222222-3333-4444-8555-666666666666', key: randomBytes(32).toString('base64'), fresh: true, budgetBytes: 2 * 1024 * 1024 * 1024 });
 const letter = freeLetter();

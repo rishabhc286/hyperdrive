@@ -13,7 +13,8 @@ import java.util.function.Supplier;
 
 /**
  * Batch 10.7 (ADR 0006 amendment): short-lived sharing of one memory-only stream buffer between the
- * open read handles of the same Google Drive file. Players open a file several times while starting
+ * open read handles of the same Google Drive file. Batch 25 (ADR 0015): Dropbox files too, keyed by their
+ * pinned revision (a Dropbox read deep in a chunk is no longer cached, so a reopen would fetch it again). Players open a file several times while starting
  * (VLC: 5×); without sharing, every new handle starts with an empty buffer and waits for Google again.
  *
  * <p>This is <b>sharing for open handles, not version-safe caching</b>:
@@ -23,7 +24,8 @@ import java.util.function.Supplier;
  *       and only until its join window ends (players open and close probe handles in turn while one
  *       handle stays open); then a sweep closes it.</li>
  *   <li>Keyed by mount generation (and so the user's grant), account, provider file id, size and
- *       modified time. Without a modified time nothing is shared. Every open re-checks size and
+ *       modified time, and (Batch 25) revision. Without a modified time nothing is shared; a Dropbox file only
+ *       with its revision. Every open re-checks size and
  *       modified time against its own metadata: on a mismatch the existing buffer is never given to
  *       the new handle (it stays only with the handles already using it) and a fresh one is made.</li>
  *   <li>Short expiry: a buffer older than {@link #JOIN_WINDOW} is not joined by new opens.</li>
@@ -37,7 +39,8 @@ final class SharedStreams {
     static final Duration JOIN_WINDOW = Duration.ofSeconds(60);
     static final int MAX_SHARED = 32;
 
-    record Key(long generation, UUID accountId, String fileId, long size, Instant modifiedAt) {
+    /** Batch 25: {@code revision} (Dropbox rev, Google head revision id; may be null for Google) is part of the identity. */
+    record Key(long generation, UUID accountId, String fileId, long size, Instant modifiedAt, String revision) {
         @Override
         public String toString() {
             return "Key[generation=" + generation + "]"; // never ids
