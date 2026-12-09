@@ -394,5 +394,41 @@ VLC itself adds about 1 s and varies by about 1 s between runs.
   back.
 - Same run: fixture-mount 24/24, agent-mount 13/13, content-mount 44/44 (byte-exact), app-compat 0
   failed, reliability 0 failed; agent tests 215, desktop tests 379.
-- **Live: not executed yet** (needs the owner to restart the app, then Clear cache → Unmount → Mount and
-  `video-bench.mjs`).
+### Batch 25 live (real Google Drive / Dropbox, 2026-12-09)
+
+Same method as the earlier live rounds: `video-bench.mjs` (real-frame VLC, software decoding, then a 30 s
+paced reader), HD-Stream test videos only, owner's app (`npm run dev`), Settings → Clear cache → turn H:
+off / on → cold round, then a warm round on the same cache. "Before" = the same morning on main
+(`85c6f92`, measured live the same morning; "–" = not recorded); run 1 = branch without completion
+fills (~06:00Z); run 2 = branch `5926f68` with completion fills (~08:30Z). Time to the first real picture,
+seconds (VLC adds ~1 s and varies by ~1 s).
+
+| Cold | Before (main) | Run 1 | Run 2 |
+| --- | --- | --- | --- |
+| Dropbox bbb (index at start) start / seek | 3.7 / 12.0 | 2.1 / 3.2 | 2.4 / 2.9 |
+| Dropbox bbb (index at end) start / seek | – / 4.4 | 2.6 / 4.1 | 2.6 / 3.9 |
+| Dropbox final.mp4 start / seek | – | 0.7 / 0.7 | 1.0 / 1.3 |
+| Google bbb (index at start) start / seek | 3.4 / 5.8 | 3.7 / 3.1 | 1.9 / 2.6 |
+| Google bbb (index at end) start / seek | 4.1 / – | 3.0 / 3.2 | 3.1 / 3.0 |
+| Google final.mp4 start / seek | – | 1.7 / 7.0 | 1.0 / 1.2 |
+
+| Warm (replay) | Run 1 | Run 2 |
+| --- | --- | --- |
+| Dropbox bbb (index at start) start / seek | 2.9 / 5.1 | 1.3 / 3.2 |
+| Dropbox bbb (index at end) start / seek | 2.1 / 4.5 | 1.1 / 2.9 |
+| Dropbox final.mp4 start / seek | 0.7 / 0.7 | 0.9 / 1.2 |
+| Google bbb (index at start) start / seek | 1.6 / 3.9 | 0.9 / 3.0 |
+| Google bbb (index at end) start / seek | 3.0 / 3.5 | 0.9 / 2.6 |
+| Google final.mp4 start / seek | 0.7 / 0.7 | 1.0 / 1.3 |
+
+- VLC errors 0 in every round; after the first picture playback ran at full speed (longest gap ≤ 0.4 s).
+- Paced reader (run 2): Big Buck Bunny 0 stalls on both providers (cold 120 s, warm 30 s). final.mp4
+  (1.93 MiB/s, at the line's limit) cold: Dropbox 7 stalls / 3.1 s, Google 2 stalls / 2.8 s (run 1:
+  Dropbox 2 / 10.2 s, Google 1 / 0.1 s); warm: 0 stalls on both.
+- Completion fills seen live: the chunk holding the middle-seek point (chunk 14 of bbb) was stored out of
+  play order right after the cold round's seek; the encrypted cache held 78 chunks after the cold round
+  and 80 after the warm one. Google chunks: every admission `responseRev=checked-after admission=stored`.
+- The warm "replay is slower than the first play" gap from run 1 is gone (Dropbox start 2.1–2.9 s →
+  1.1–1.3 s). Warm seeks to the middle still take 2.6–3.2 s although the data is cached; the cause was
+  not measured (no DEBUG log in this run; VLC's own seek work is the likely part).
+- Result labels: **Passed live** (owner's real accounts, this PC, one cold + one warm round per run).

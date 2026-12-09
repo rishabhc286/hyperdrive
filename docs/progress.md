@@ -1,5 +1,22 @@
 # Progress
 
+## Batch 25: faster video start and seek (2026-12-09, branch `batch-25-playback-speed`, not merged)
+
+Owner request: videos from H: slow to start and lagging. Approved: Dropbox seek fix, warm connections,
+faster Google first answer, measurement, plus A (Google chunk caching after a later version check) and
+B (read-ahead 16 → 48 MiB). Design: [ADR 0015](adr/0015-faster-seeks-google-cache-and-warm-connections.md).
+
+- **Agent:** aligned StreamBuffer mode for cacheable files (512 KiB blocks, no request crosses a 4 MiB
+  chunk, fetch from the read's offset), partial-chunk reads, completion fills (whole chunk fetched in the
+  background after 1.5 s without cache fetches, ≤ 8 queued, dropped on clear / disconnect / unmount),
+  Dropbox shared buffers + 1 MiB tail prefetch, token-free connection warm-up, Google cache admission
+  after `GoogleVersionCheck`. Streaming defaults 48 / 128 / 384 MiB (saved old defaults migrated).
+- **Checks (local):** agent tests 217, desktop vitest 379 + typecheck + lint; fixture WinFsp checks
+  24/24, 13/13, 44/44, app-compat and reliability 0 failed (**Passed with fixture only**); secret scan 0.
+- **Live (2026-12-09, Passed live):** cold first picture 1.0–3.1 s from the start and 1.2–3.9 s after a
+  jump on both providers; warm replays 0.9–1.3 s; VLC errors 0. Details: [performance.md](performance.md#batch-25-live-real-google-drive--dropbox-2026-12-09).
+- **Not executed:** GitHub CI (runs on the pull request); the cause of ~3 s warm mid-file seeks.
+
 ## Batch 18: Windows installer and uninstall cleanup (2026-12-06, branch `batch-18-installer`, not committed)
 
 Owner: "go as recommended" (Q1 WinFsp 2.1.25156; Q2 per-user; Q3 uninstall asks cache / data / WinFsp
