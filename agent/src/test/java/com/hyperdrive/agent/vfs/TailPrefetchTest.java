@@ -154,25 +154,26 @@ class TailPrefetchTest {
     }
 
     @Test
-    void dropboxFetchesOnlyTheLastChunkAndReopensWithinAMinuteAreRateLimited() throws Exception {
+    void dropboxFetchesOnlyTheLastMebibyteAndReopensWithinAMinuteAreRateLimited() throws Exception {
         long size = 30 * MiB + 77;
         listed(box, "id:dv1", "trip.mov", size, 9);
         String h1 = service.open(mount, box, "id:dv1", size).handle();
         service.read(mount, h1, 0, 4096);
         settle();
         assertThat(counter("tailPrefetchRequests")).isEqualTo(1);
-        assertThat(counter("tailPrefetchBytes")).as("one cache chunk at most").isLessThanOrEqualTo(4 * MiB);
+        // Batch 25: the last 2 x 512 KiB blocks (was the whole last 4 MiB chunk), read from that point.
+        assertThat(counter("tailPrefetchBytes")).as("1 MiB at most").isLessThanOrEqualTo(MiB).isPositive();
         service.close(mount, h1);
         String h2 = service.open(mount, box, "id:dv1", size).handle(); // VLC-style reopen
         service.read(mount, h2, 0, 4096);
         settle();
         assertThat(counter("tailPrefetchRequests")).isEqualTo(1);
         assertThat(counter("tailPrefetchRateLimited")).isEqualTo(1);
-        // The tail chunk went through the unchanged cache admission: the reopen reads it from the cache.
+        // Batch 25: a tail that starts inside its chunk is not a whole chunk, so it is not cached (Batch 7
+        // admission unchanged); the reopen reads exactly those bytes again, correct and version-pinned.
         ReadService.ReadResult tail = service.read(mount, h2, size - 1000, 1000);
         assertThat(tail.data()).isEqualTo(VfsReadServiceTest.expected(9, size - 1000, 1000));
-        assertThat(tail.cacheBytes()).as("its block came from the encrypted cache").isPositive();
-        assertThat(tail.providerBytes()).as("no provider request").isZero();
+        assertThat(tail.cacheBytes()).as("never a partial chunk from the cache").isZero();
         service.close(mount, h2);
 
         clock.advance(StreamPool.TAIL_PER_FILE.plusSeconds(1));

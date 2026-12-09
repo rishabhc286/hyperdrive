@@ -1283,4 +1283,163 @@ class ChunkCacheTest {
             c.shutdown();
         }
     }
+
+    // --- Batch 25 (ADR 0015) -------------------------------------------------------------------
+
+    /** The streaming buffer's progress: asks to read from the offset (fromOffset), reports nothing. */
+    private static final ReadProgress FROM_OFFSET = new ReadProgress() {
+        @Override
+        public void available(byte[] data, int available) {
+        }
+
+        @Override
+        public boolean fromOffset() {
+            return true;
+        }
+    };
+
+    @Test
+    void aStreamingReadInsideAnUncachedChunkFetchesExactlyItsRangeAndIsNotCached() throws Exception {
+        byte[] f = file(2 * C, 11);
+        source.content.put("id:deep@" + REV1, f);
+        long at = C + C / 2 + 123;
+        ChunkCache.Served s = cache.read(box, "id:deep", REV1, f.length, at, at + 1000, new CancelToken(), FROM_OFFSET);
+        assertThat(s.data()).isEqualTo(Arrays.copyOfRange(f, (int) at, (int) at + 1000));
+        assertThat(s.notAdmittedReason()).isEqualTo("partial_chunk");
+        assertThat(source.calls).hasSize(1);
+        assertThat(source.calls.get(0)).containsExactly(at, at + 999); // not the chunk head
+        assertThat(cacheFiles()).isEmpty();
+        assertThat(cache.status().counters().get("partialChunkReads")).isEqualTo(1);
+    }
+
+    @Test
+    void aStreamingReadOfOnlyTheHeadOfAChunkDoesNotWaitForTheWholeChunk() throws Exception {
+        byte[] f = file(2 * C, 16);
+        source.content.put("id:head@" + REV1, f);
+        ChunkCache.Served s = cache.read(box, "id:head", REV1, f.length, C, C + 1000, new CancelToken(), FROM_OFFSET);
+        assertThat(s.data()).isEqualTo(Arrays.copyOfRange(f, C, C + 1000));
+        assertThat(source.calls.get(0)).containsExactly((long) C, (long) C + 999);
+        // A whole-chunk streaming read is still fetched whole and cached.
+        cache.read(box, "id:head", REV1, f.length, 0, C, new CancelToken(), FROM_OFFSET);
+        assertThat(source.calls.get(1)).containsExactly(0L, (long) C - 1);
+        assertThat(cacheFiles()).hasSize(1);
+    }
+
+    private void awaitCalls(int n) throws InterruptedException {
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (source.calls.size() < n && System.nanoTime() < until) {
+            Thread.sleep(10);
+        }
+    }
+
+    @Test
+    void afterAReadInsideAChunkTheWholeChunkIsFetchedInTheBackgroundOnceQuietAndALaterReadHits() throws Exception {
+        cache.fillIdleNanos(TimeUnit.MILLISECONDS.toNanos(50));
+        byte[] f = file(2 * C, 21);
+        source.content.put("id:fill@" + REV1, f);
+        long at = C + C / 2;
+        cache.read(box, "id:fill", REV1, f.length, at, at + 1000, new CancelToken(), FROM_OFFSET);
+        awaitCalls(2);
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (cacheFiles().isEmpty() && System.nanoTime() < until) {
+            Thread.sleep(10);
+        }
+        assertThat(source.calls.get(1)).as("the whole chunk, for the cache").containsExactly((long) C, 2L * C - 1);
+        assertThat(cacheFiles()).hasSize(1);
+        assertThat(cache.status().counters().get("completionFills")).isEqualTo(1);
+        ChunkCache.Served again = cache.read(box, "id:fill", REV1, f.length, at, at + 1000, new CancelToken(), FROM_OFFSET);
+        assertThat(again.outcome()).isEqualTo(ChunkCache.Outcome.HIT);
+        assertThat(again.data()).isEqualTo(Arrays.copyOfRange(f, (int) at, (int) at + 1000));
+        Thread.sleep(300);
+        assertThat(source.calls).hasSize(2);
+    }
+
+    @Test
+    void noBackgroundFillAfterADisconnectOrAClearCache() throws Exception {
+        byte[] f = file(3 * C, 22);
+        source.content.put("id:nofill@" + REV1, f);
+        cache.read(box, "id:nofill", REV1, f.length, C + 5, C + 1005, new CancelToken(), FROM_OFFSET); // queued (quiet time not over)
+        box.discarded = true; // what a disconnect does to the account's credential
+        Credential other = credential(Provider.DROPBOX, UUID.randomUUID());
+        source.content.put("id:nofill2@" + REV1, f);
+        cache.read(other, "id:nofill2", REV1, f.length, 2L * C + 5, 2L * C + 1005, new CancelToken(), FROM_OFFSET);
+        cache.clear(null);
+        cache.fillIdleNanos(TimeUnit.MILLISECONDS.toNanos(20));
+        Thread.sleep(800);
+        assertThat(source.calls).hasSize(2);
+        assertThat(cacheFiles()).isEmpty();
+        assertThat(cache.status().counters().get("completionFills")).isZero();
+    }
+
+    @Test
+    void aStreamingReadInsideACachedChunkIsAHit() throws Exception {
+        byte[] f = file(2 * C, 12);
+        source.content.put("id:deep2@" + REV1, f);
+        read(box, "id:deep2", REV1, f.length, C, 2L * C); // whole chunk 1: stored
+        int calls = source.calls.size();
+        long at = C + 5000;
+        ChunkCache.Served s = cache.read(box, "id:deep2", REV1, f.length, at, at + 100, new CancelToken(), FROM_OFFSET);
+        assertThat(s.outcome()).isEqualTo(ChunkCache.Outcome.HIT);
+        assertThat(s.data()).isEqualTo(Arrays.copyOfRange(f, (int) at, (int) at + 100));
+        assertThat(source.calls).hasSize(calls);
+    }
+
+    @Test
+    void readsThatDoNotAskForTheirOffsetKeepTheWholeChunkBehaviour() throws Exception {
+        byte[] f = file(C, 13);
+        source.content.put("id:deep3@" + REV1, f);
+        read(box, "id:deep3", REV1, f.length, 777, 1777); // e.g. Verify read, streaming off
+        assertThat(source.calls.get(0)).containsExactly(0L, (long) C - 1);
+        assertThat(cacheFiles()).hasSize(1);
+    }
+
+    @Test
+    void googleIsUncachedWithoutAVersionCheckAndCachedOnlyAfterOneThatStartedLater() throws Exception {
+        Credential drive = credential(Provider.GOOGLE_DRIVE, UUID.randomUUID());
+        byte[] f = file(C, 14);
+        source.content.put("gfile@headRev1", f);
+        assertThat(cache.bypassReason(Provider.GOOGLE_DRIVE, "headRev1")).isEqualTo("provider_not_version_bound");
+
+        java.util.List<long[]> checks = new CopyOnWriteArrayList<>();
+        java.util.concurrent.atomic.AtomicLong fetchDone = new java.util.concurrent.atomic.AtomicLong();
+        cache.googleVersionCheck((cred, id, rev, size, after) -> {
+            checks.add(new long[] {after, System.nanoTime()});
+            return "gfile".equals(id) && "headRev1".equals(rev) && size == C;
+        });
+        assertThat(cache.bypassReason(Provider.GOOGLE_DRIVE, null)).isEqualTo("version_unknown");
+        assertThat(cache.bypassReason(Provider.GOOGLE_DRIVE, "headRev1")).isNull();
+        long started = System.nanoTime();
+        ChunkCache.Served miss = cache.read(drive, "gfile", "headRev1", C, 0, 100, new CancelToken());
+        fetchDone.set(System.nanoTime());
+        assertThat(miss.outcome()).isEqualTo(ChunkCache.Outcome.MISS);
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (cache.status().store().entries() == 0 && System.nanoTime() < until) {
+            Thread.sleep(10); // admission runs after the read was answered
+        }
+        assertThat(cache.status().store().entries()).isEqualTo(1);
+        assertThat(checks).hasSize(1);
+        // The check must start after the moment the chunk had fully arrived (never one from before the fetch).
+        assertThat(checks.get(0)[0]).isBetween(started, fetchDone.get());
+        assertThat(checks.get(0)[1]).isGreaterThanOrEqualTo(checks.get(0)[0]);
+        ChunkCache.Served hit = cache.read(drive, "gfile", "headRev1", C, 50, 150, new CancelToken());
+        assertThat(hit.outcome()).isEqualTo(ChunkCache.Outcome.HIT);
+        assertThat(hit.data()).isEqualTo(Arrays.copyOfRange(f, 50, 150));
+        assertThat(cache.status().counters().get("googleConfirmed")).isEqualTo(1);
+    }
+
+    @Test
+    void aGoogleChunkWhoseCheckFailsIsServedButNeverCached() throws Exception {
+        Credential drive = credential(Provider.GOOGLE_DRIVE, UUID.randomUUID());
+        byte[] f = file(C, 15);
+        source.content.put("gfile2@headRev1", f);
+        cache.googleVersionCheck((cred, id, rev, size, after) -> false); // the file changed meanwhile
+        ChunkCache.Served s = cache.read(drive, "gfile2", "headRev1", C, 0, 100, new CancelToken());
+        assertThat(s.data()).isEqualTo(Arrays.copyOfRange(f, 0, 100));
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (cache.status().counters().get("googleUnconfirmed") == 0 && System.nanoTime() < until) {
+            Thread.sleep(10);
+        }
+        assertThat(cache.status().counters().get("googleUnconfirmed")).isEqualTo(1);
+        assertThat(cacheFiles()).isEmpty();
+    }
 }

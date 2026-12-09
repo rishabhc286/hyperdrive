@@ -159,7 +159,8 @@ Content is cached **only when the read is enforced and confirmed**:
 | --- | --- | --- | --- |
 | Dropbox, expected `rev` known | `files/download` with `path = "rev:<rev>"`. The `Dropbox-API-Result` response header must report the **same** `rev` and size. | **Yes** | `revision_unconfirmed` if the header or its `rev` is missing (the bytes are still served, but not admitted) |
 | Dropbox, no expected `rev` | Unpinned `id:` read | No | `version_unknown` |
-| Google Drive | `files.get?alt=media`: current content only | **No, never in this release** | `provider_not_version_bound` |
+| Google Drive, `headRevisionId` known (Batch 25) | `files.get?alt=media`: current content only, exact `Content-Range` and total size | **Yes, after a later check**: a `files.get` that started after the chunk arrived must report the same `headRevisionId` and size ([ADR 0015](adr/0015-faster-seeks-google-cache-and-warm-connections.md)) | `revision_unconfirmed` if the check disagrees or fails (bytes still served, not stored); `confirm_busy` if 8 chunks already wait |
+| Google Drive, no `headRevisionId` | Unpinned read | No | `version_unknown` |
 
 **Dropbox facts (from `files.stone` in the dropbox-api-spec repository, read 2026-11-22):**
 - `rev` is "a unique identifier for the current revision of a file".
@@ -169,7 +170,8 @@ Content is cached **only when the read is enforced and confirmed**:
   sentence the spec states, which is why the response's own `rev` must also match before
   admission.
 
-**Why Google is never cached:**
+**Why Google was never cached before Batch 25** (kept for the record; the owner approved the change in
+[ADR 0015](adr/0015-faster-seeks-google-cache-and-warm-connections.md), which states the one residual case):
 - Drive can't download a specific revision of a file in general: `revisions.get?alt=media` works
   only for revisions marked "Keep Forever".
 - `modifiedTime`, size, ETags and before/after metadata checks don't make a ranged read atomic. A
@@ -413,8 +415,9 @@ is now "Remove all accounts from this PC".
    or miss) and the correct digest.
 3. **Changed file:** edit the file in Dropbox and refresh the folder. The next read is a miss under
    the new `rev`; the old entries stay until evicted or cleared.
-4. **Google bypass:** verify a Drive file. Expect "bypass: provider not version-bound" and provider
-   bytes equal to the requested length.
+4. **Google (Batch 25):** verify a Drive file twice. Expect a miss (provider bytes = the whole 4 MiB
+   chunk), then a hit once the version check has run (a second or so). A file without a head revision
+   id bypasses with "version unknown".
 5. **Budget:** set the budget to 256 MiB in Settings and read enough distinct chunks to exceed it.
    Encrypted bytes on disk stay ≤ 256 MiB and evictions increase.
 6. **Clear cache:** confirm the dialog. Entries go to 0 and the next read is a miss.

@@ -232,6 +232,21 @@ public final class ChunkStore {
 
     // --- Hits ----------------------------------------------------------------------------------
 
+    /** Batch 25: whether a live entry exists (no pin, no recency change). */
+    synchronized boolean contains(String userTag, String name) {
+        String k = key(userTag, name);
+        // getOrDefault on an access-ordered LinkedHashMap also reorders; scan values only when present.
+        if (!lru.containsKey(k)) {
+            return false;
+        }
+        for (Map.Entry<String, Entry> e : lru.entrySet()) {
+            if (e.getKey().equals(k)) {
+                return !e.getValue().doomed;
+            }
+        }
+        return false;
+    }
+
     /** Pins a live entry (protecting it from eviction) and marks it most recently used. */
     synchronized Entry pin(String userTag, String name) {
         Entry e = lru.get(key(userTag, name));

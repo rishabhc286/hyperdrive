@@ -91,6 +91,61 @@ public final class ProviderReader implements RangeReader {
     }
 
     /**
+     * Batch 25: a provider host with no request for this long probably has no open connection left in
+     * the client's pool; {@link #warm} then opens {@link #WARM_CONNECTIONS} (the read-ahead runs two requests).
+     */
+    static final long WARM_IDLE_NANOS = java.util.concurrent.TimeUnit.SECONDS.toNanos(20);
+    static final int WARM_CONNECTIONS = 2;
+    private final Map<Provider, java.util.concurrent.atomic.AtomicLong> lastUse = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.concurrent.atomic.AtomicLong warmRequests = new java.util.concurrent.atomic.AtomicLong();
+
+    private boolean noteUse(Provider provider, boolean onlyIfIdle) {
+        java.util.concurrent.atomic.AtomicLong last = lastUse.computeIfAbsent(provider,
+                p -> new java.util.concurrent.atomic.AtomicLong(System.nanoTime() - 2 * WARM_IDLE_NANOS));
+        long now = System.nanoTime();
+        long prev = last.get();
+        if (onlyIfIdle && now - prev < WARM_IDLE_NANOS) {
+            return false;
+        }
+        return last.compareAndSet(prev, now) || !onlyIfIdle;
+    }
+
+    /**
+     * Batch 25: when a file is opened and the provider's content host has been idle, sends
+     * {@link #WARM_CONNECTIONS} requests WITHOUT any Authorization header and without a file id (the
+     * provider answers 4xx; the body is discarded) so DNS, TCP and TLS are done before the first real
+     * read: measured ~0.4-0.8 s per new connection on the live line. No token, no file data, no names.
+     */
+    @Override
+    public void warm(Provider provider) {
+        if (provider == null || !noteUse(provider, true)) {
+            return;
+        }
+        for (int i = 0; i < WARM_CONNECTIONS; i++) {
+            HttpRequest.Builder b;
+            if (provider == Provider.GOOGLE_DRIVE) {
+                b = HttpRequest.newBuilder(URI.create(endpoints.googleDriveApi() + "/files/warm?alt=media")).GET();
+            } else {
+                b = HttpRequest.newBuilder(URI.create(endpoints.dropboxContentApi() + "/files/download"))
+                        .POST(HttpRequest.BodyPublishers.noBody());
+            }
+            warmRequests.incrementAndGet();
+            http.sendAsync(b.timeout(requestTimeout).header("Accept-Encoding", "identity").build(),
+                    HttpResponse.BodyHandlers.ofInputStream()).thenAccept(r -> {
+                        try (InputStream in = r.body()) {
+                            in.readNBytes(16 * 1024); // small error body, read so the connection is reusable
+                        } catch (IOException e) {
+                            // ignored: warming is best effort
+                        }
+                    });
+        }
+    }
+
+    long warmRequests() {
+        return warmRequests.get();
+    }
+
+    /**
      * Reads {@code [start, endInclusive]} of a file whose expected total size is {@code expectedSize}.
      * The caller has already clamped the range to the expected size.
      */
@@ -144,6 +199,7 @@ public final class ProviderReader implements RangeReader {
     private Result attempt(Credential credential, String fileId, long start, long end, int wanted, long expectedSize,
             String expectedRevision, CancelToken cancel, ReadProgress progress) throws ReadException, Retryable {
         HttpRequest request = request(credential, fileId, start, end, expectedRevision);
+        noteUse(credential.provider, false);
         CompletableFuture<HttpResponse<InputStream>> future = http.sendAsync(request, HttpResponse.BodyHandlers.ofInputStream());
         cancel.attach(future);
         HttpResponse<InputStream> response;

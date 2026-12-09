@@ -1,5 +1,7 @@
 # ADR 0006: Memory-only read buffer and bounded sequential read-ahead for mounted reads
 
+> **Amended by [ADR 0015](0015-faster-seeks-google-cache-and-warm-connections.md) (Batch 25, owner-approved):** defaults 48 MiB read-ahead / 128 MiB per file / 384 MiB total (were 16 / 64 / 256); buffers of cacheable files use 512 KiB blocks and align requests to 4 MiB chunks (a read inside a chunk is fetched from its position).
+
 Status: accepted (Batch 10.5). Amends ADR 0005 (mounted content reads) and the "no prefetching"
 rule. The persistent cache rules of ADR 0003 are unchanged. Amended by ADR 0007 (Batch 10.6): reads
 are answered from bytes as they arrive, and read-ahead starts on a read from offset 0 or after one

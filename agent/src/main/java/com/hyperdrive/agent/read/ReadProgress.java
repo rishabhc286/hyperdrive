@@ -26,4 +26,13 @@ public interface ReadProgress {
     default boolean finishForCache() {
         return false;
     }
+
+    /**
+     * Batch 25: true when this read starts where an application reads and should not wait for the head of
+     * its cache chunk: a miss inside a chunk that isn't being fetched is then read from its own offset
+     * (not cached). Only the streaming buffer asks for this; other reads keep the whole-chunk behaviour.
+     */
+    default boolean fromOffset() {
+        return false;
+    }
 }

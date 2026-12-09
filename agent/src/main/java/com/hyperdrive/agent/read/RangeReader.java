@@ -13,4 +13,8 @@ public interface RangeReader {
             long expectedSize, String expectedRevision, CancelToken cancel, ReadProgress progress) throws ReadException {
         return read(credential, fileId, start, endInclusive, expectedSize, expectedRevision, cancel);
     }
+
+    /** Batch 25: get a connection to the provider's content host ready (no token, no file data). Default: nothing. */
+    default void warm(CredentialRegistry.Provider provider) {
+    }
 }

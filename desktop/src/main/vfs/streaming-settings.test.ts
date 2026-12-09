@@ -81,6 +81,21 @@ describe('streaming settings (Batch 10.5)', () => {
     expect(JSON.parse(m.files.get('/s.json') ?? '{}')).toEqual({ v: 1, settings: off });
   });
 
+  it('Batch 25: sizes still at the old defaults move to the new defaults; on/off choices are kept', async () => {
+    expect(DEFAULT_STREAMING_SETTINGS).toMatchObject({ bufferBytesPerHandle: 128 * MIB, bufferBytesTotal: 384 * MIB, readAheadBytes: 48 * MIB });
+    const oldDefaults = { enabled: false, bufferBytesPerHandle: 64 * MIB, bufferBytesTotal: 256 * MIB, readAheadBytes: 16 * MIB, tailPrefetch: false };
+    const store = new StreamingSettingsStore('/s.json', agentPort(), memoryFs(JSON.stringify({ v: 1, settings: oldDefaults })).fs);
+    expect(await store.settings()).toEqual({ ...DEFAULT_STREAMING_SETTINGS, enabled: false, tailPrefetch: false });
+    // Pre-10.7 file at the old defaults: both upgrades apply.
+    const legacyDefaults = { enabled: true, bufferBytesPerHandle: 64 * MIB, bufferBytesTotal: 256 * MIB, readAheadBytes: 16 * MIB };
+    const store2 = new StreamingSettingsStore('/s.json', agentPort(), memoryFs(JSON.stringify({ v: 1, settings: legacyDefaults })).fs);
+    expect(await store2.settings()).toEqual(DEFAULT_STREAMING_SETTINGS);
+    // Sizes the user chose are never changed.
+    const custom = { enabled: true, bufferBytesPerHandle: 64 * MIB, bufferBytesTotal: 256 * MIB, readAheadBytes: 8 * MIB, tailPrefetch: true };
+    const store3 = new StreamingSettingsStore('/s.json', agentPort(), memoryFs(JSON.stringify({ v: 1, settings: custom })).fs);
+    expect(await store3.settings()).toEqual(custom);
+  });
+
   it('refuses invalid values without saving or pushing, and ignores a tampered file', async () => {
     const m = memoryFs(JSON.stringify({ v: 1, settings: { ...DEFAULT_STREAMING_SETTINGS, bufferBytesTotal: 64 * 1024 * MIB } }));
     const agent = agentPort();

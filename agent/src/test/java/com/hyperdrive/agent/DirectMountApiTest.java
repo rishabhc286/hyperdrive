@@ -45,6 +45,8 @@ class DirectMountApiTest {
     private final UUID google = UUID.randomUUID();
     private final UUID box = UUID.randomUUID();
     private final List<String> authSeen = new CopyOnWriteArrayList<>();
+    /** Batch 25: requests that carried no Authorization (only the connection warm-up may do that). */
+    private final List<String> unauthenticated = new CopyOnWriteArrayList<>();
     private final HttpClient http = HttpClient.newHttpClient();
     private HttpServer providers;
     private AgentHarness agent;
@@ -75,6 +77,9 @@ class DirectMountApiTest {
     private void googleList(HttpExchange ex) throws IOException {
         String auth = ex.getRequestHeaders().getFirst("Authorization");
         authSeen.add(auth);
+        if (auth == null) {
+            unauthenticated.add(ex.getRequestURI().toString());
+        }
         if (!("Bearer " + GOOGLE_TOKEN).equals(auth)) {
             reply(ex, 401, "{}");
             return;
@@ -112,6 +117,11 @@ class DirectMountApiTest {
 
     private void dropboxDownload(HttpExchange ex) throws IOException {
         authSeen.add(ex.getRequestHeaders().getFirst("Authorization"));
+        if (ex.getRequestHeaders().getFirst("Authorization") == null) {
+            unauthenticated.add(ex.getRequestURI() + " arg=" + ex.getRequestHeaders().getFirst("Dropbox-API-Arg"));
+            reply(ex, 400, "missing auth");
+            return;
+        }
         range(ex, DROPBOX_BYTES, Map.of("Dropbox-API-Result", "{\"rev\":\"" + DROPBOX_REV + "\",\"size\":" + DROPBOX_BYTES.length
                 + ",\"id\":\"id:A1\",\"name\":\"a.txt\"}"));
     }
@@ -258,7 +268,10 @@ class DirectMountApiTest {
             assertThat(tail.body()).isEqualTo(java.util.Arrays.copyOfRange(c.bytes(), 2, 5));
             assertThat(vfs("/local/v1/vfs/close", Map.of("handle", handle), cap).statusCode()).isIn(200, 204);
         }
-        assertThat(authSeen).containsOnly("Bearer " + GOOGLE_TOKEN, "Bearer " + DROPBOX_TOKEN);
+        assertThat(authSeen.stream().filter(java.util.Objects::nonNull)).containsOnly("Bearer " + GOOGLE_TOKEN, "Bearer " + DROPBOX_TOKEN);
+        // Batch 25: the connection warm-up at open sends no token and names no file.
+        assertThat(unauthenticated).allMatch(u -> u.equals("/drive/v3/files/warm?alt=media")
+                || u.equals("/2/files/download arg=null"));
     }
 
     @Test

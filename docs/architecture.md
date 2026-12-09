@@ -64,8 +64,8 @@ process.
 
 **Chunk cache (Batch 7):**
 - **What's cached:** encrypted 4 MiB chunks under `<agent data dir>\cache\v1\`, for version-bound
-  reads only (Dropbox `rev:` reads that Dropbox confirms). Google Drive reads always bypass the
-  cache.
+  reads only (Dropbox `rev:` reads that Dropbox confirms). Google Drive reads bypassed the cache until
+  Batch 25; since [ADR 0015](adr/0015-faster-seeks-google-cache-and-warm-connections.md) a Google chunk is stored after a later check confirms its head revision.
 - **Key:** owned by the desktop main process (DPAPI-wrapped) and handed to the agent per session.
 - **Limits and cleanup:** a 5 GiB default budget with LRU eviction, purged on clear, disconnect and
   logout.
@@ -200,7 +200,7 @@ They are **never** stored in Redis or PostgreSQL, and the backend never sees the
 | Shortcuts / links | Shown, not followed | Shown as "Link", not followed |
 | Content download (whole file) | **Not implemented** | **Not implemented** |
 | Bounded range read via agent (≤ 4 MiB, diagnostic) | Implemented: `files.get?alt=media`, ordinary binaries only, **not revision-pinned** | Implemented: `files/download`, ordinary files, **pinned with `rev:`** when the listed revision is known |
-| Persistent encrypted chunk cache | **Bypassed: never cached** (`provider_not_version_bound`) | Implemented for `rev:` reads confirmed by `Dropbox-API-Result`; unconfirmed reads served uncached |
+| Persistent encrypted chunk cache | Batch 25: cached when the file has a `headRevisionId`, admitted only after a later `files.get` confirms it (ADR 0015) | Implemented for `rev:` reads confirmed by `Dropbox-API-Result`; unconfirmed reads served uncached |
 | Reads through the mounted drive (Batch 9) | Implemented: agent read handles, **not revision-pinned**, size change detected, same-size change not detected, never cached | Implemented: agent read handles **pinned to the revision at open**, encrypted-cache eligible |
 | Playback / prefetching | **Not implemented** (no player tested) | **Not implemented** (no player tested) |
 | Writes (upload/edit/rename/move/delete) | **Not implemented** | **Not implemented** |

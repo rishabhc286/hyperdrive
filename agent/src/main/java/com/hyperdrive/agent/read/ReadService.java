@@ -118,7 +118,9 @@ public final class ReadService {
                     bypass = "cache_key_unavailable"; // the session ended between the check and the read
                 }
                 if (served != null) {
-                    return new ReadResult(served.data(), served.length(), request.offset(), eof, true, served.revision(),
+                    // Batch 25: a Google chunk is version-checked after the fact, never pinned per request.
+                    return new ReadResult(served.data(), served.length(), request.offset(), eof,
+                            credential.provider() == Provider.DROPBOX, served.revision(),
                             served.outcome(), null, served.notAdmittedReason(), served.providerBytes(), served.cacheBytes());
                 }
                 // Uncached Batch 6 path: exactly the requested range.
@@ -136,6 +138,11 @@ public final class ReadService {
         } finally {
             global.release();
         }
+    }
+
+    /** Batch 25: prepares a connection to the provider's content host for an imminent read. */
+    public void warm(Provider provider) {
+        reader.warm(provider);
     }
 
     /** Batch 10.6: unmount / new mount: cancels chunk fills that no reader waits for any more. */

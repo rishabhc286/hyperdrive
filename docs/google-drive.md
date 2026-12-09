@@ -425,6 +425,10 @@ How the agent reads ranges is described in
 
 ### Chunk cache (Batch 7): Google reads are never cached
 
+> **Changed in Batch 25** (owner-approved, [ADR 0015](adr/0015-faster-seeks-google-cache-and-warm-connections.md)): a Drive file with a `headRevisionId` is cached;
+> each chunk is stored only after a `files.get` that started after the chunk arrived reports the same
+> head revision and size. The text below describes Batches 7–24.
+
 - **Why:** ranged `alt=media` downloads serve whatever is current. `headRevisionId`,
   `modifiedTime`, size or `md5Checksum` checks before or after a read can't make a range, or two
   chunks, version-atomic.

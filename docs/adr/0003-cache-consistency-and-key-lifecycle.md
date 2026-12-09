@@ -1,6 +1,7 @@
 # ADR 0003: Chunk-cache consistency model and key lifecycle
 
-- **Status:** accepted (Batch 7, 2026-11-22)
+- **Status:** accepted (Batch 7, 2026-11-22). **Amended by [ADR 0015](0015-faster-seeks-google-cache-and-warm-connections.md)** (Batch 25, owner-approved): Google
+  chunks are admitted after a version check that started after the chunk arrived; residual risk stated there.
 - **Context docs:** [cache.md](../cache.md), [ADR 0002](0002-provider-access-token-delegation.md)
 
 ## Context

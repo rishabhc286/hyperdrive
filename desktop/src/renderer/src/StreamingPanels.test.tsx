@@ -22,6 +22,9 @@ describe('Streaming settings and counters (Batch 10.5)', () => {
     const card = await screen.findByRole('article', { name: 'Streaming' });
     const save = within(card).getByRole('button', { name: 'Save streaming settings' });
     expect(save).toBeDisabled();
+    const perFile = within(card).getByLabelText(/Memory per open file/);
+    await userEvent.clear(perFile);
+    await userEvent.type(perFile, '64');
     const ahead = within(card).getByLabelText(/Read ahead/);
     await userEvent.clear(ahead);
     await userEvent.type(ahead, '40'); // more than half of 64 MiB
@@ -31,7 +34,7 @@ describe('Streaming settings and counters (Batch 10.5)', () => {
     await userEvent.type(ahead, '8');
     await userEvent.click(within(card).getByLabelText('Use the streaming buffer and read-ahead'));
     await userEvent.click(save);
-    expect(mock.streaming.setSettings).toHaveBeenCalledWith({ ...DEFAULT_STREAMING_SETTINGS, enabled: false, readAheadBytes: 8 * MIB });
+    expect(mock.streaming.setSettings).toHaveBeenCalledWith({ ...DEFAULT_STREAMING_SETTINGS, enabled: false, bufferBytesPerHandle: 64 * MIB, readAheadBytes: 8 * MIB });
     expect(await within(card).findByRole('status')).toHaveTextContent('Streaming turned off.');
     expect(card).toHaveTextContent(/isn’t secure memory/);
   });

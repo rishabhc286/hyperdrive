@@ -49,6 +49,8 @@ public final class CredentialRegistry {
         final Instant retentionExpiresAt;
         final String rootNamespaceId;
         final Set<CancelToken> inFlight = new CopyOnWriteArraySet<>();
+        /** Batch 25: set when the credential is dropped (disconnect, logout, expiry); never cleared. */
+        volatile boolean discarded;
 
         Credential(String handle, Provider provider, UUID accountId, String accessToken, Instant providerExpiresAt,
                 Instant retentionExpiresAt, String rootNamespaceId) {
@@ -239,6 +241,7 @@ public final class CredentialRegistry {
 
     private static void discard(Credential credential) {
         if (credential != null) {
+            credential.discarded = true; // before cancelling: a fetch registering later sees the flag
             credential.inFlight.forEach(CancelToken::cancel);
         }
     }

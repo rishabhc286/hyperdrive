@@ -240,4 +240,38 @@ class SharedGoogleBuffersTest {
         assertThat(bytesHeld()).isZero();
         service.close(mount, keep);
     }
+
+    // --- Batch 25 (ADR 0015): Dropbox handles share too, keyed by the pinned revision ----------------
+
+    private void dropboxFile(UUID account, String id, long size, long seed, String rev) {
+        provider.files.put(id, new VfsReadServiceTest.Generated.File(size, seed, rev));
+        meta.files.put(account + "/" + id, new MetadataSource.FileMeta(id, "DROPBOX", "FILE", size, rev, true, MODIFIED));
+    }
+
+    @Test
+    void dropboxHandlesOfOneRevisionShareAndAnotherRevisionNeverGetsTheOldBuffer() throws Exception {
+        UUID box = UUID.randomUUID();
+        credentials.install(Provider.DROPBOX, box, VfsReadServiceTest.TOKEN, clock.instant().plusSeconds(3600), "777");
+        dropboxFile(box, "id:dA", 8 * MiB, 5, "0123456789a");
+        long deep = MiB + 5; // inside chunk 0 and not at its head: read from there, not cached
+        String h1 = open(box, "id:dA", 8 * MiB);
+        assertThat(read(h1, deep, 4096)).isEqualTo(VfsReadServiceTest.expected(5, deep, 4096));
+        int calls = provider.calls.get();
+        String h2 = open(box, "id:dA", 8 * MiB); // a player's reopen
+        assertThat(read(h2, deep, 4096)).isEqualTo(VfsReadServiceTest.expected(5, deep, 4096));
+        assertThat(provider.calls.get()).as("the reopen read the shared buffer").isEqualTo(calls);
+
+        // A new revision at Dropbox: a later open must never be handed the old revision's buffer.
+        provider.files.put("id:dA", new VfsReadServiceTest.Generated.File(8 * MiB, 55, "0123456789b"));
+        meta.files.put(box + "/id:dA", new MetadataSource.FileMeta("id:dA", "DROPBOX", "FILE", 8 * MiB, "0123456789b", true,
+                MODIFIED));
+        clock.advance(RecentMetadata.TTL.plusSeconds(1));
+        String h3 = open(box, "id:dA", 8 * MiB);
+        assertThat(read(h3, deep, 4096)).as("the new revision's bytes").isEqualTo(VfsReadServiceTest.expected(55, deep, 4096));
+        assertThat(provider.calls.get()).isGreaterThan(calls);
+        service.close(mount, h1);
+        service.close(mount, h2);
+        service.close(mount, h3);
+    }
+
 }

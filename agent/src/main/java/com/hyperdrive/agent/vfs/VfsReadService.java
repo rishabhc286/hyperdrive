@@ -116,10 +116,10 @@ public final class VfsReadService {
         synchronized StreamBuffer stream(java.util.function.Supplier<StreamBuffer> create, SharedStreams shared,
                 java.util.function.BooleanSupplier sharing) {
             if (stream == null && !closed) {
-                if (shared != null && provider == CredentialRegistry.Provider.GOOGLE_DRIVE && modifiedAt != null
-                        && sharing.getAsBoolean()) {
+                if (shared != null && modifiedAt != null
+                        && (provider == CredentialRegistry.Provider.GOOGLE_DRIVE || revision != null) && sharing.getAsBoolean()) {
                     SharedStreams.Acquired a = shared.acquire(
-                            new SharedStreams.Key(generation, accountId, fileId, size, modifiedAt), create);
+                            new SharedStreams.Key(generation, accountId, fileId, size, modifiedAt, revision), create);
                     stream = a.buffer();
                     sharedFrom = a.shared() ? shared : null;
                 } else {
@@ -147,10 +147,12 @@ public final class VfsReadService {
         }
     }
 
-    /** Buffer block size: Google 512 KiB (≈ one provider round trip of data at the measured ~1 s per
-     *  request and ~2 MiB/s); Dropbox the 4 MiB chunk the encrypted cache fetches anyway. */
+    /** Buffer block size: 512 KiB (≈ one provider round trip of data at the measured ~1 s per request and
+     *  ~2 MiB/s). Batch 25: Dropbox too (was the whole 4 MiB chunk, so a read deep in a chunk waited for
+     *  the chunk's head); requests stay aligned to the cache's 4 MiB chunks ({@link #ALIGN}). */
     static final int GOOGLE_UNIT = 512 * 1024;
-    static final int DROPBOX_UNIT = com.hyperdrive.agent.read.ChunkCache.CHUNK_SIZE;
+    static final int DROPBOX_UNIT = 512 * 1024;
+    static final int ALIGN = com.hyperdrive.agent.read.ChunkCache.CHUNK_SIZE;
     private final StreamPool pool;
 
     private final ReadService reads;
@@ -215,9 +217,9 @@ public final class VfsReadService {
 
     /** Batch 10.7 tail prefetch: only files of at least this size (smaller ones are read whole anyway). */
     static final long TAIL_MIN_SIZE = 8L * 1024 * 1024;
-    /** Fixed cap: Google the last 2 × 512 KiB blocks (≤ 1 MiB), Dropbox the last 4 MiB cache chunk. */
+    /** Fixed cap: the last 2 × 512 KiB blocks (≤ 1 MiB) for both (Batch 25: Dropbox was the last 4 MiB chunk). */
     static final int TAIL_BLOCKS_GOOGLE = 2;
-    static final int TAIL_BLOCKS_DROPBOX = 1;
+    static final int TAIL_BLOCKS_DROPBOX = 2;
 
     /**
      * Once per open, on its first read: fetch the end of a recognized video (MP4 family, known size) so
@@ -233,6 +235,14 @@ public final class VfsReadService {
             sb.prefetchTail(context.cursor,
                     context.provider == CredentialRegistry.Provider.DROPBOX ? TAIL_BLOCKS_DROPBOX : TAIL_BLOCKS_GOOGLE);
         }
+    }
+
+    /**
+     * Batch 25: buffers of files the encrypted cache can hold (Dropbox with its pinned revision, Google with
+     * a head revision id) align their requests to the cache's chunks; others keep the 10.7 behaviour.
+     */
+    static long alignFor(Context context) {
+        return context.revision != null ? ALIGN : 0;
     }
 
     /** Batch 10.7: credentials for an account were cleared or lost: its shared buffers go. */
@@ -313,6 +323,7 @@ public final class VfsReadService {
                 contexts.put(key, context);
             }
             opens.incrementAndGet();
+            reads.warm(provider); // Batch 25: connection ready before the first read (no token, no data)
             return new Opened(handle, meta.sizeBytes(), dropbox ? "dropbox-revision-pinned" : "google-unpinned", dropbox);
         } catch (ReadException e) {
             count(e.code());
@@ -351,7 +362,7 @@ public final class VfsReadService {
                 if (pool.settings().enabled()) {
                     StreamBuffer sb = context.stream(() -> new StreamBuffer(pool, context.accountId, context.size,
                             context.provider == CredentialRegistry.Provider.DROPBOX ? DROPBOX_UNIT : GOOGLE_UNIT,
-                            new StreamBuffer.Fetcher() {
+                            alignFor(context), new StreamBuffer.Fetcher() {
                                 @Override
                                 public ReadService.ReadResult fetch(long off, int len, CancelToken token) throws ReadException {
                                     return fetch(off, len, token, null);
