@@ -89,6 +89,9 @@ header `X-HyperDrive-Revision-Pinned` stays false for Google).
 - Fake provider, shared line, real WinFsp + VLC frames, cold, Big Buck Bunny (`docs/performance.md`,
   Batch 25): Dropbox start 6.4–6.5 s → ~2.3–2.4 s, after a seek 7.9 s → ~1.5–1.8 s; Google start
   3.4–3.6 s → ~2.3–2.4 s, after a seek 2.0–3.1 s → ~1.6–1.9 s. Live numbers: see performance.md.
+- Live (2026-12-09, real accounts, real-frame VLC, cold): first picture 1.0–3.1 s from the start and
+  1.2–3.9 s after a jump on both providers (main that morning: up to 4.1 s start, 12.0 s jump). Warm
+  replays with completion fills: 0.9–1.3 s from the start; warm jumps 1.2–3.2 s.
 - Google replays and seeks back into played parts come from the encrypted cache (one small metadata
   request per few chunks while playing; the fixture counts them as `metadataRequests`).
 - Seek points inside a chunk are not cached on first play (a replay of exactly that region fetches it
