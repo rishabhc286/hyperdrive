@@ -45,7 +45,8 @@ export const HELP: readonly Question[] = [
           read-only permission: it can list and open your files, never change or delete them.
         </p>
         <p>
-          Your sign-in stays on this PC, encrypted for your Windows user. HyperDrive sends no analytics or crash reports.
+          Your sign-in stays on this PC, encrypted for your Windows user. HyperDrive sends no analytics or crash reports. Once a day it asks
+          GitHub for the newest version number (you can turn that off in Settings).
         </p>
       </>
     )
@@ -65,9 +66,9 @@ export const HELP: readonly Question[] = [
     q: 'Can I open files without the internet?',
     a: () => (
       <p>
-        No. Files are downloaded when you open them, so you need an internet connection and a connected account. Dropbox
-        files you opened before can open faster because HyperDrive keeps encrypted pieces of them (the cache), but that
-        isn’t offline access. Google Drive files are never saved on this PC.
+        No. Files are downloaded when you open them, so you need an internet connection and a connected account. Files
+        you opened before can open faster because HyperDrive keeps encrypted pieces of them (the cache), but that
+        isn’t offline access.
       </p>
     )
   },
@@ -105,7 +106,7 @@ export const HELP: readonly Question[] = [
             Your sign-in for each account: <code>%APPDATA%\HyperDrive\accounts</code>, encrypted for your Windows user.
           </li>
           <li>
-            The cache (Dropbox only): <code>%LOCALAPPDATA%\HyperDrive\cache</code> unless you chose another folder in
+            The cache (pieces of files you opened): <code>%LOCALAPPDATA%\HyperDrive\cache</code> unless you chose another folder in
             Settings. It is encrypted, and its file names don’t show your file names.
           </li>
           <li>

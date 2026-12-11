@@ -1,0 +1,45 @@
+/* HyperDrive website (Batch 21). Colours come from the app (desktop/src/renderer/src/styles.css). No scripts, fonts or other
+   files from elsewhere: opening a page contacts only the site it is on. */
+:root {
+  color-scheme: light dark;
+  --bg: #f3f5f9; --surface: #fff; --text: #161a22; --muted: #566072; --border: #d5dbe6;
+  --accent: #0b57d0; --primary: #0b57d0; --hero: #0b4fc0; --warn-bg: #fdf3dc;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0e1117; --surface: #171b24; --text: #edf0f5; --muted: #9ca6b8; --border: #2c3444;
+    --accent: #82b1ff; --primary: #2a66dc; --hero: #164299; --warn-bg: #33290f;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 1.0625rem/1.6 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif; }
+a { color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+header, main, footer { width: min(64rem, 100% - 2.5rem); margin-inline: auto; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1.5rem; padding-block: 1.25rem; }
+.brand { display: inline-flex; align-items: center; gap: .5rem; margin-inline-end: auto; color: var(--text); font-size: 1.2rem; font-weight: 700; text-decoration: none; }
+.brand svg { color: var(--accent); }
+nav { display: flex; flex-wrap: wrap; gap: .25rem 1.25rem; }
+nav a { color: var(--muted); text-decoration: none; padding-block: .25rem; }
+nav a:hover { color: var(--text); text-decoration: underline; }
+nav [aria-current] { color: var(--text); font-weight: 600; }
+h1 { font-size: clamp(2rem, 5vw, 2.9rem); line-height: 1.12; letter-spacing: -.02em; text-wrap: balance; margin: 0 0 1rem; }
+h2 { font-size: 1.45rem; line-height: 1.25; letter-spacing: -.01em; margin: 2.5rem 0 .75rem; text-wrap: balance; }
+h3 { font-size: 1.08rem; margin: 1.5rem 0 .35rem; }
+.hero { background: var(--hero); color: #fff; border-radius: 20px; padding: clamp(1.75rem, 5vw, 3.5rem); padding-bottom: 0; overflow: hidden; }
+.hero p { max-width: 40rem; font-size: 1.15rem; color: #dbe6ff; }
+.hero img { display: block; width: 100%; height: auto; margin-top: 2rem; border-radius: 12px 12px 0 0; }
+.button { display: inline-block; background: var(--primary); color: #fff; padding: .7rem 1.4rem; border-radius: 8px; font-weight: 600; text-decoration: none; }
+.hero .button { background: #fff; color: #0b4fc0; }
+.hero :focus-visible { outline-color: #fff; }
+.text { max-width: 46rem; }
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: .5rem 2.5rem; }
+.facts h3 { margin-top: 1rem; }
+.facts p, .small { color: var(--muted); }
+.notice { background: var(--warn-bg); border-radius: 10px; padding: .9rem 1.1rem; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; min-width: 34rem; background: var(--surface); }
+th, td { text-align: start; vertical-align: top; padding: .6rem .8rem; border: 1px solid var(--border); }
+code { font-size: .92em; overflow-wrap: anywhere; }
+li { margin-block: .35rem; }
+footer { margin-top: 4rem; padding-block: 1.5rem 2.5rem; border-top: 1px solid var(--border); color: var(--muted); font-size: .95rem; }

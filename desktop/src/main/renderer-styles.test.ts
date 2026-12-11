@@ -45,9 +45,15 @@ const PAIRS: [string, string][] = [
   ['accent', 'surface'],
   ['accent', 'bg'],
   ['on-accent', 'accent'],
-  ['on-accent', 'accent-strong'],
-  ['on-bad', 'bad'],
-  ['on-bad', 'bad-strong'],
+  ['on-primary', 'primary'],
+  ['on-primary', 'primary-strong'],
+  ['on-primary', 'danger'],
+  ['on-primary', 'danger-strong'],
+  ['hero-text', 'hero'],
+  ['hero-muted', 'hero'],
+  ['hero', 'hero-muted'],
+  ['text', 'accent-soft'],
+  ['bad', 'surface-raised'],
   ['ok', 'ok-bg'],
   ['warn', 'warn-bg'],
   ['warn', 'surface'],
@@ -78,6 +84,8 @@ describe('styles.css themes', () => {
       const vars = blocks(name)[0]!;
       expect(contrast(vars.focus!, vars.bg!)).toBeGreaterThanOrEqual(3);
       expect(contrast(vars.focus!, vars.surface!)).toBeGreaterThanOrEqual(3);
+      // Inside the lit drive panel the ring uses the panel's text colour.
+      expect(contrast(vars['hero-text']!, vars.hero!)).toBeGreaterThanOrEqual(3);
     }
   });
 

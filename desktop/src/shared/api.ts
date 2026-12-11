@@ -10,6 +10,7 @@ import type { DiagnosticsApi } from './diagnostics';
 import type { VirtualDriveApi } from './vfs';
 import type { StreamingApi } from './streaming';
 import type { StorageApi } from './storage';
+import type { UpdatesApi } from './updates';
 
 export interface HyperdriveApi {
   readonly storage: StorageApi;
@@ -21,4 +22,6 @@ export interface HyperdriveApi {
   readonly appearance: AppearanceApi;
   /** Batch 17: detailed-logging setting, copy the redacted log, open the logs folder. */
   readonly diagnostics: DiagnosticsApi;
+  /** Batch 20: tells the user about newer versions; never downloads or installs. */
+  readonly updates: UpdatesApi;
 }

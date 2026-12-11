@@ -1,6 +1,28 @@
 # Progress
 
-## Batch 25: faster video start and seek (2026-12-09, branch `batch-25-playback-speed`, not merged)
+## Batches 20–24: update check, website, launch preparation; UI refresh; v0.1.1 (2026-12-10, not committed)
+
+The owner asked for the remaining batches without step-by-step guidance. Everything that needs no purchase, sign-in or publishing
+was done; the rest is in [launch-plan.md](launch-plan.md).
+
+- **Batch 20, update check** ([ADR 0012](adr/0012-update-check.md)): reads `version.json` from the latest GitHub release 30 s
+  after the start and daily (installed builds; can be turned off); banner, Settings → Updates; warns and never blocks below the
+  minimum version. The release workflow makes the file from `tools/minimum-supported-version.txt`.
+- **Batch 21, website:** `website/` (home, download, support, privacy, terms) and `tools/check-website.mjs` (in CI).
+- **Batches 19, 22, 23, 24:** [launch-plan.md](launch-plan.md) (clean-PC test, domain, closed beta, Google and Dropbox
+  approval texts, launch checklist).
+- **v0.1.1:** versions raised; a release build now fails if the Google client ID or Dropbox app key doesn't look like one
+  (the v0.1.0 mistake).
+- **Fixed, wrong privacy text:** since Batch 25 HyperDrive caches Google Drive file pieces (encrypted), but Settings, Help, Verify file
+  read and privacy-notes still said Google files are never saved. SECURITY.md still described the old server.
+- **UI refresh** ([ui.md](ui.md)): drive panel, menu icons, switches, new colours (written before this session).
+- **Checks (local):** agent `verify` 217 passed; desktop typecheck, lint and build OK, vitest 422 passed (once the PC slowed down
+  about 10 times, 5–6 tests hit their 5 s limit; all passed with a 60 s limit); actionlint 0 problems; secret scan 0 findings;
+  website check 0 problems, 3 open owner items. The built app ran in an empty test profile: the real GitHub answer (404, no version file yet)
+  was handled quietly, and turning the check off was saved. **Not executed:** CI, the release workflow with `version.json`, the packaged app,
+  a real update notice (no release has the file yet), the clean-PC test.
+
+## Batch 25: faster video start and seek (2026-12-09, merged as PR #27, `9dd5a3c`)
 
 Owner request: videos from H: slow to start and lagging. Approved: Dropbox seek fix, warm connections,
 faster Google first answer, measurement, plus A (Google chunk caching after a later version check) and
@@ -17,7 +39,7 @@ B (read-ahead 16 → 48 MiB). Design: [ADR 0015](adr/0015-faster-seeks-google-ca
   jump on both providers; warm replays 0.9–1.3 s; VLC errors 0. Details: [performance.md](performance.md#batch-25-live-real-google-drive--dropbox-2026-12-09).
 - **Not executed:** GitHub CI (runs on the pull request); the cause of ~3 s warm mid-file seeks.
 
-## Batch 18: Windows installer and uninstall cleanup (2026-12-06, branch `batch-18-installer`, not committed)
+## Batch 18: Windows installer and uninstall cleanup (2026-12-06, merged as PR #21, `7a36dc1`)
 
 Owner: "go as recommended" (Q1 WinFsp 2.1.25156; Q2 per-user; Q3 uninstall asks cache / data / WinFsp
 through the app's cleanup code; Q4 publisher "Rishabh Chaudhary"; Q5 electron-builder + fuses; Q6 CI

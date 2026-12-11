@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HyperDrive privacy policy</title>
+<meta name="description" content="What HyperDrive does with your Google Drive and Dropbox data. It runs on your PC and has no server.">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="img/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+<a class="brand" href="index.html"><svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M6 15h6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="17" cy="15" r="1.5" fill="currentColor"/></svg>HyperDrive</a>
+<nav aria-label="Main">
+<a href="index.html">Home</a>
+<a href="download.html">Download</a>
+<a href="support.html">Support</a>
+<a href="privacy.html" aria-current="page">Privacy</a>
+<a href="terms.html">Terms</a>
+</nav>
+</header>
+<main>
+<h1>Privacy policy</h1>
+<div class="text">
+<p class="small">Last changed: OWNER-TODO (date of publication)</p>
+<p>HyperDrive is a Windows app that shows your Google Drive and Dropbox files as a read-only drive. It runs only on your PC. <strong>We have no server, so we never receive your files, your sign-ins or any other data about you.</strong> The app has no ads, analytics or crash reporting.</p>
+
+<h2>What HyperDrive accesses</h2>
+<p>Only for accounts you connect yourself, and only with read permission:</p>
+<div class="scroll">
+<table>
+<thead><tr><th scope="col">Permission</th><th scope="col">Data</th><th scope="col">What it’s used for</th></tr></thead>
+<tbody>
+<tr><td>Google: <code>drive.readonly</code></td><td>The names, sizes, dates and contents of your Google Drive files</td><td>To list your folders, and to read a file when you or a program on your PC opens it</td></tr>
+<tr><td>Google: <code>openid</code>, <code>email</code>, <code>profile</code></td><td>Your Google account’s id, name and email address</td><td>To show which account is connected</td></tr>
+<tr><td>Dropbox: <code>account_info.read</code></td><td>Your Dropbox account’s id, name and email address</td><td>To show which account is connected</td></tr>
+<tr><td>Dropbox: <code>files.metadata.read</code>, <code>files.content.read</code></td><td>The names, sizes, dates and contents of your Dropbox files</td><td>To list your folders, and to read a file when you or a program on your PC opens it</td></tr>
+</tbody>
+</table>
+</div>
+<p>HyperDrive can’t change or delete files in your accounts.</p>
+
+<h2>What HyperDrive keeps on your PC</h2>
+<div class="scroll">
+<table>
+<thead><tr><th scope="col">What</th><th scope="col">How it’s protected</th><th scope="col">How to delete it</th></tr></thead>
+<tbody>
+<tr><td>The sign-in for each account (a refresh token)</td><td>Encrypted by Windows for your Windows user</td><td>Accounts → Disconnect</td></tr>
+<tr><td>The account’s name and email address</td><td>In your Windows user’s private folder, not encrypted</td><td>Accounts → Disconnect</td></tr>
+<tr><td>The cache: pieces of files you opened, so that they open faster next time</td><td>Encrypted (AES-256); the key is encrypted by Windows. No file names</td><td>Settings → Clear cache, or Disconnect. It can be turned off</td></tr>
+<tr><td>A log for finding problems</td><td>Written without sign-in codes, email addresses, or file names</td><td>Delete the folder <code>%APPDATA%\HyperDrive\logs</code></td></tr>
+<tr><td>Settings, such as the drive letter</td><td>Not personal</td><td>Uninstall, and answer Yes to removing settings</td></tr>
+</tbody>
+</table>
+</div>
+<p>Programs you use to open files from the drive, and Windows itself, may keep their own copies or history. HyperDrive has no control over that.</p>
+
+<h2>Who your data goes to</h2>
+<p>We don’t share, sell or transfer your data to anyone. The app contacts only:</p>
+<ul>
+<li><strong>Google and Dropbox</strong>, for the accounts you connect. Their own privacy policies apply.</li>
+<li><strong>GitHub</strong>, once a day, for the newest version number of HyperDrive. Nothing about you is sent, but GitHub sees your IP address, as any website does. You can turn this off in Settings.</li>
+</ul>
+<p>If you choose to send us a log or report a problem on GitHub, we see what you send.</p>
+
+<h2>Google user data</h2>
+<p>HyperDrive’s use and transfer of information received from Google APIs to any other app will adhere to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</p>
+<p>Google user data is used only to show and open your files on your PC. It isn’t used for advertising, isn’t used to train AI models, and isn’t read by any person.</p>
+
+<h2>How long data is kept, and removing access</h2>
+<p>Everything above stays on your PC until you delete it. The cache also deletes its oldest pieces when it reaches the size you chose.</p>
+<ul>
+<li><strong>Disconnect</strong> an account in HyperDrive to delete its sign-in and cached pieces from the PC.</li>
+<li>To also cancel HyperDrive’s permission at <strong>Google</strong>, remove it at <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>.</li>
+<li>To also cancel it at <strong>Dropbox</strong>, choose <strong>Remove access at Dropbox</strong> in HyperDrive, or remove it in Dropbox under Settings → Connected apps.</li>
+</ul>
+
+<h2>This website</h2>
+<p>This website sets no cookies and has no analytics. The company that hosts it may keep ordinary access logs.</p>
+
+<h2>Changes and contact</h2>
+<p>If this policy changes, the new text appears here with a new date. Questions: OWNER-TODO (contact email address).</p>
+</div>
+</main>
+<footer>
+<p>HyperDrive is free software under the GNU GPL, version 3. <a href="https://github.com/rishabhc286/hyperdrive">Source code</a> · <a href="privacy.html">Privacy policy</a> · <a href="terms.html">Terms</a></p>
+<p>HyperDrive is an independent project. It is not made, endorsed or sponsored by Google or Dropbox.</p>
+</footer>
+</body>
+</html>

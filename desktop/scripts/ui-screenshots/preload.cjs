@@ -148,6 +148,14 @@ contextBridge.exposeInMainWorld('hyperdrive', {
     clear: () => ok({ removed: 307, failed: 0 }),
     changeFolder: () => ok({ changed: false, path: '', removed: 0, failed: 0, driveUnmounted: false })
   },
+  updates: (() => {
+    const status = {
+      currentVersion: '0.1.1', enabled: true, state: scenario === 'update' ? 'available' : 'up-to-date', latestVersion: scenario === 'update' ? '0.2.0' : '0.1.1',
+      hasReleaseNotes: true, checking: false, lastCheckFailed: false
+    };
+    const answer = () => Promise.resolve(status);
+    return { getStatus: answer, checkNow: answer, setEnabled: answer, openDownloadPage: () => Promise.resolve(true), openReleaseNotes: () => Promise.resolve(true), onChange: () => () => undefined };
+  })(),
   appearance: { setTheme: () => Promise.resolve(null) },
   streaming: {
     getStatus: () =>

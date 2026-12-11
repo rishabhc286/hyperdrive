@@ -102,8 +102,8 @@ export function VerifyRead({
       <h2 id="verify-read-title">Verify file read</h2>
       <p className="muted small">
         Reads one byte range of “{file.name}” ({formatSize(file.sizeBytes)}) from {providerName(account.provider)} through the
-        local agent and shows a SHA-256 digest. The bytes aren’t shown here. When the version can be confirmed (Dropbox), the
-        agent keeps the 4 MiB chunks it read in its encrypted local cache; Google Drive reads are never cached. This is a
+        local agent and shows a SHA-256 digest. The bytes aren’t shown here. When the file’s version can be confirmed, the
+        agent keeps the 4 MiB chunks it read in its encrypted local cache. This is a
         diagnostic, not opening or downloading the file.
       </p>
       <div className="verify-read-fields">

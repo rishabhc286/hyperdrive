@@ -1,4 +1,4 @@
-# Trying HyperDrive (friends beta, v0.1.0)
+# Trying HyperDrive (friends beta, v0.1.1)
 
 HyperDrive shows your Google Drive and Dropbox files as a drive letter (H:) in File Explorer. You can open
 them with your usual apps. It is **read-only**: it never changes, uploads or deletes anything in your clouds.
@@ -13,7 +13,7 @@ Everything runs on your PC; there is no HyperDrive server or HyperDrive account.
 
 ## Install
 
-1. Download `HyperDrive-Setup-0.1.0.exe` from the link the owner sent (the GitHub release page).
+1. Download `HyperDrive-Setup-0.1.1.exe` from the link the owner sent (the GitHub release page).
 2. Double-click it. Windows shows **"Windows protected your PC"** because the installer isn't signed yet:
    click **More info → Run anyway**.
 3. If asked, allow **WinFsp** to install (one admin prompt). WinFsp is the free driver that makes the
@@ -32,6 +32,8 @@ Good to know:
 - **Google asks you to reconnect about once a week** during the beta (a Google limit for apps that aren't
   approved yet). The app shows **Reconnect** when it's needed.
 - Files are downloaded only when you open them. Big videos can take a few seconds to start.
+
+HyperDrive tells you when there is a newer version. Download and run the new installer; your accounts stay.
 
 ## Something went wrong?
 

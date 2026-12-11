@@ -350,9 +350,12 @@ function AccountList({ storage, accounts, onReloadAccounts, onConnect, busy }: C
           return (
             <li key={account.id} className="account-row">
               <div className="account-head">
+                <span className="provider-tile">
+                  <ProviderIcon provider={account.provider} />
+                </span>
                 <div className="account-info">
                   <span className="provider-name">
-                    <ProviderIcon provider={account.provider} /> {name}
+                    {name}
                     {account.rootType === 'TEAM' ? ' (team space)' : ''}
                   </span>
                   <span>{label}</span>

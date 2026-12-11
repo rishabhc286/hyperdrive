@@ -133,8 +133,9 @@ for (Windows' cache manager does its own read-ahead for buffered handles). Since
 
 - Windows may answer repeated reads of a buffered handle from memory **without calling the VFS**.
   Agent counters therefore show what reached the agent, not every application read.
-- The agent's encrypted cache (Batch 7) answers **Dropbox** reads of the pinned revision; Google
-  reads always go to Google. The fixture check forces agent reads with non-cached I/O to observe
+- The agent's encrypted cache (Batch 7) answers **Dropbox** reads of the pinned revision and, since Batch 25, Google
+  reads of a confirmed version ([ADR 0015](adr/0015-faster-seeks-google-cache-and-warm-connections.md)); before that,
+  Google reads always went to Google. The fixture check forces agent reads with non-cached I/O to observe
   this: a Dropbox re-read showed agent-cache bytes and no provider bytes; a Google re-read showed
   provider bytes and no cache bytes.
 - Other software can read files when they are opened. In the fixture run, each non-cached test read

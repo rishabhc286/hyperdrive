@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Download HyperDrive for Windows</title>
+<meta name="description" content="Download HyperDrive for Windows 10 and 11, with installation steps and checksums.">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="img/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+<a class="brand" href="index.html"><svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M6 15h6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="17" cy="15" r="1.5" fill="currentColor"/></svg>HyperDrive</a>
+<nav aria-label="Main">
+<a href="index.html">Home</a>
+<a href="download.html" aria-current="page">Download</a>
+<a href="support.html">Support</a>
+<a href="privacy.html">Privacy</a>
+<a href="terms.html">Terms</a>
+</nav>
+</header>
+<main>
+<h1>Download HyperDrive</h1>
+<div class="text">
+<p>For Windows 10 and 11, 64-bit. Free. Get <code>HyperDrive-Setup-….exe</code> from the newest release on GitHub:</p>
+<p><a class="button" href="https://github.com/rishabhc286/hyperdrive/releases/latest">Open the download page on GitHub</a></p>
+
+<h2>Install</h2>
+<ol>
+<li>Open the file you downloaded.</li>
+<li>Windows may say “Windows protected your PC”, because the installer isn’t digitally signed yet. Select <strong>More info</strong>, then <strong>Run anyway</strong>.</li>
+<li>If Windows asks, allow WinFsp to be installed. WinFsp is the free driver that makes the drive letter work.</li>
+<li>In HyperDrive, connect Google Drive or Dropbox and turn on the drive.</li>
+</ol>
+<p>The installer contains everything HyperDrive needs. You don’t have to install Java or anything else first.</p>
+
+<h2>Check the download</h2>
+<p>Because the installer isn’t signed, you may want to check that it is the real one. In PowerShell:</p>
+<p><code>Get-FileHash HyperDrive-Setup-….exe</code></p>
+<p>The result must match the line for that file in <code>SHA256SUMS.txt</code> on the download page.</p>
+
+<h2>Update</h2>
+<p>HyperDrive tells you when there is a newer version. Download and run the new installer; your accounts and settings stay.</p>
+
+<h2>Uninstall</h2>
+<p>In Windows, go to <strong>Settings → Apps → HyperDrive → Uninstall</strong>. You are asked whether to delete the cache and your accounts too.</p>
+
+<h2>Other people’s work</h2>
+<p>HyperDrive uses <a href="https://github.com/winfsp/winfsp">WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos</a>.</p>
+</div>
+</main>
+<footer>
+<p>HyperDrive is free software under the GNU GPL, version 3. <a href="https://github.com/rishabhc286/hyperdrive">Source code</a> · <a href="privacy.html">Privacy policy</a> · <a href="terms.html">Terms</a></p>
+<p>HyperDrive is an independent project. It is not made, endorsed or sponsored by Google or Dropbox.</p>
+</footer>
+</body>
+</html>

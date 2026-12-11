@@ -8,6 +8,7 @@ import type { StorageApi } from '../src/shared/storage';
 import type { AgentApi, AgentStatus } from '../src/shared/agent';
 import type { AppearanceApi } from '../src/shared/appearance';
 import type { DiagnosticsApi } from '../src/shared/diagnostics';
+import type { UpdatesApi, UpdateStatus } from '../src/shared/updates';
 
 /** A fake preload bridge (Batch 14: no HyperDrive sign-in and no backend health). */
 export function createMockApi() {
@@ -18,6 +19,7 @@ export function createMockApi() {
   const streaming = createMockStreaming();
   const appearance = { setTheme: vi.fn<AppearanceApi['setTheme']>(() => Promise.resolve(null)) };
   const diagnostics = createMockDiagnostics();
+  const updates = createMockUpdates();
 
   const api: HyperdriveApi = {
     storage,
@@ -26,10 +28,11 @@ export function createMockApi() {
     vfs: vfs.api,
     streaming,
     appearance,
-    diagnostics
+    diagnostics,
+    updates: updates.api
   };
 
-  return { api, storage, agent, cache, vfs, streaming, appearance, diagnostics };
+  return { api, storage, agent, cache, vfs, streaming, appearance, diagnostics, updates };
 }
 
 /** Batch 17: fake diagnostics bridge (no log text ever reaches the renderer). */
@@ -43,6 +46,33 @@ export function createMockDiagnostics() {
     copyLogForSupport: vi.fn<DiagnosticsApi['copyLogForSupport']>(() => Promise.resolve({ ok: true, value: { lines: 42 } })),
     openLogsFolder: vi.fn<DiagnosticsApi['openLogsFolder']>(() => Promise.resolve({ ok: true, value: null }))
   };
+}
+
+/** Batch 20: fake update check; `emit` simulates a main-process push. */
+export function createMockUpdates(initial: Partial<UpdateStatus> = {}) {
+  let listener: ((s: UpdateStatus) => void) | null = null;
+  let current: UpdateStatus = {
+    currentVersion: '0.1.1', enabled: true, state: 'unknown', latestVersion: null, hasReleaseNotes: false, checking: false, lastCheckFailed: false, ...initial
+  };
+  const emit = (next: Partial<UpdateStatus>): UpdateStatus => {
+    current = { ...current, ...next };
+    listener?.(current);
+    return current;
+  };
+  const api = {
+    getStatus: vi.fn<UpdatesApi['getStatus']>(() => Promise.resolve(current)),
+    checkNow: vi.fn<UpdatesApi['checkNow']>(() => Promise.resolve(emit({ state: 'up-to-date', latestVersion: '0.1.1' }))),
+    setEnabled: vi.fn<UpdatesApi['setEnabled']>((input) => Promise.resolve(emit({ enabled: input.enabled }))),
+    openDownloadPage: vi.fn<UpdatesApi['openDownloadPage']>(() => Promise.resolve(true)),
+    openReleaseNotes: vi.fn<UpdatesApi['openReleaseNotes']>(() => Promise.resolve(true)),
+    onChange: vi.fn<UpdatesApi['onChange']>((l) => {
+      listener = l;
+      return () => {
+        listener = null;
+      };
+    })
+  };
+  return { api, emit };
 }
 
 /** Fake storage bridge; every method resolves with an empty success unless a test overrides it. */

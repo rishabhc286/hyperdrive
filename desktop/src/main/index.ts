@@ -70,6 +70,10 @@ import { AgentUnavailableError } from './agent/agent-manager';
 import { DiagnosticsIpcChannel, type DiagnosticsStatus } from '../shared/diagnostics';
 import { DiagnosticsSettings } from './diagnostics/diagnostics-settings';
 import { LogFile, type LogLevel, type LogSource } from './diagnostics/log-file';
+import { UpdatesIpcChannel } from '../shared/updates';
+import { UpdateChecker } from './updates/update-checker';
+import { UpdateSettings } from './updates/update-settings';
+import { trustedReleaseUrl } from './updates/version-file';
 
 /**
  * Batch 17 (ADR 0013): the local log file. Lines written before it exists (module start-up) wait in
@@ -154,6 +158,8 @@ function createMainWindow(): BrowserWindow {
     minHeight: MIN_WINDOW_SIZE.height,
     show: false,
     title: 'HyperDrive',
+    // The installed app's icon comes from HyperDrive.exe (build/icon.ico).
+    ...(app.isPackaged ? {} : { icon: join(__dirname, '../../build/icon.ico') }),
     // Matches the theme the user chose (main applied it to nativeTheme before this): no dark flash in light mode.
     backgroundColor: windowBackground(nativeTheme.shouldUseDarkColors),
     autoHideMenuBar: true,
@@ -633,6 +639,46 @@ function registerDiagnosticsIpc(diagnostics: Diagnostics): void {
   });
 }
 
+/** Batch 20 (ADR 0012): newer versions. The renderer sends no address; main opens only its own release pages. */
+function createUpdateChecker(userData: string): UpdateChecker {
+  const updates = new UpdateChecker({
+    currentVersion: app.getVersion(),
+    settings: new UpdateSettings(join(userData, 'update-settings.json')),
+    fetch: (url, init) => fetch(url, init),
+    automatic: app.isPackaged,
+    onChange: (status) => mainWindow?.webContents.send(UpdatesIpcChannel.changed, status),
+    log: (message) => logLine('INFO', 'app', message)
+  });
+  const openPage = async (candidate: string | null): Promise<boolean> => {
+    const url = trustedReleaseUrl(candidate); // re-checked right before opening
+    if (!url) return false;
+    return shell.openExternal(url).then(
+      () => true,
+      () => false
+    );
+  };
+  handleTrusted(UpdatesIpcChannel.getStatus, (args) => {
+    expectNoArgs(UpdatesIpcChannel.getStatus, args);
+    return updates.status();
+  });
+  handleTrusted(UpdatesIpcChannel.checkNow, (args) => {
+    expectNoArgs(UpdatesIpcChannel.checkNow, args);
+    return updates.check();
+  });
+  handleTrusted(UpdatesIpcChannel.setEnabled, (args) => {
+    return updates.setEnabled(parseAutoStartPayload(UpdatesIpcChannel.setEnabled, args).enabled); // same shape: { enabled }
+  });
+  handleTrusted(UpdatesIpcChannel.openDownloadPage, (args) => {
+    expectNoArgs(UpdatesIpcChannel.openDownloadPage, args);
+    return openPage(updates.downloadPage());
+  });
+  handleTrusted(UpdatesIpcChannel.openReleaseNotes, (args) => {
+    expectNoArgs(UpdatesIpcChannel.openReleaseNotes, args);
+    return openPage(updates.releaseNotes());
+  });
+  return updates;
+}
+
 /** Batch 17: what changed, without names or emails (provider and status only). */
 function logStatusChanges(drive: VirtualDriveCoordinator, accounts: AccountManager): void {
   let lastDrive = '';
@@ -742,8 +788,11 @@ if (uninstallCleanup) {
     };
     registerIpc(storage, agent, reads, cache, virtualDrive, streaming, driveSettings, autoStart);
     registerDiagnosticsIpc(diagnostics);
+    const updates = createUpdateChecker(userData);
     logStatusChanges(virtualDrive, accounts);
     mainWindow = createMainWindow();
+    updates.start();
+    app.on('will-quit', () => updates.stop());
     // Local profile, cache settings and stored accounts (no sign-in, no backend), then the agent
     // (it gets the cache folder at launch), then the cleanup of files from earlier versions.
     const startingAgent = agent;
