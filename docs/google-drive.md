@@ -440,7 +440,7 @@ How the agent reads ranges is described in
 
 ### Reads through the mounted drive (Batch 9)
 
-- The drive reads Google files through the same agent path: `alt=media` ranges, never cached.
+- The drive reads Google files through the same agent path: `alt=media` ranges (cached since Batch 25, see above).
 - A mounted handle checks every range's `Content-Range` total against the size at open, so a file
   that grows or shrinks fails (`STATUS_FILE_INVALID`). **A modification that keeps the size isn't
   detected**: Drive's media endpoint serves the current content and can't be pinned to a revision

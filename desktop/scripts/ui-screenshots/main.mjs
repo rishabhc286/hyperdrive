@@ -71,6 +71,9 @@ const SHOTS = [
   { name: '33-settings-toast', scenario: 'connected', steps: [nav('Settings'), click('20 GB')], until: 'Cache limit set' },
   { name: '34-help', scenario: 'connected', steps: [nav('Help'), openQuestion('Is it safe? What can HyperDrive see?'), openQuestion('Where does HyperDrive keep my data on this PC?')], height: 1000 },
   { name: '35-wide-files-folder', scenario: 'connected', steps: [nav('Files'), click('Open Dropbox — alex.box@example.com')], until: 'Old backups.zip', width: 1920, height: 1040 },
+  { name: '37-update-available', scenario: 'update', steps: [] },
+  { name: '38-settings-updates', scenario: 'update', steps: [nav('Settings')], height: 1250 },
+  { name: '36-narrow-home', scenario: 'mounted', steps: [], width: 600, height: 780 },
 ];
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -81,7 +84,7 @@ async function capture(theme, shot) {
     height: shot.height ?? 780,
     show: false,
     paintWhenInitiallyHidden: true,
-    backgroundColor: theme === 'dark' ? '#0f1217' : '#f6f7f9',
+    backgroundColor: theme === 'dark' ? '#0e1117' : '#f3f5f9',
     webPreferences: { preload: join(here, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false }
   });
   try {

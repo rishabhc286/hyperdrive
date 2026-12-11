@@ -1,6 +1,8 @@
 # ADR 0012: Manual update check
 
-- **Status:** **proposed** (Batch 13, 2026-12-01). Design only.
+- **Status:** **implemented** in Batch 20 (2026-12-10). Differences: "Check now" is in Settings → Updates (there is no About
+  section there); links must be inside `/releases` (stricter than below); automatic checks run only in installed builds;
+  the website mirror isn't built. Code: `desktop/src/main/updates/`, `tools/make-version-file.mjs`.
 - **Depends on:** [ADR 0009](0009-release-model-c-local-only.md) (manual updates, GitHub Releases,
   static website)
 

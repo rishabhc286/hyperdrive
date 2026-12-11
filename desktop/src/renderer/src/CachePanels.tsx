@@ -20,7 +20,7 @@ export const DISABLED_MESSAGES: Record<CacheDisabledReason, string> = {
 };
 
 export const BYPASS_LABELS: Record<CacheBypassReason, string> = {
-  provider_not_version_bound: 'Google Drive: reads can’t be pinned to a file version, so they’re never cached',
+  provider_not_version_bound: 'Google Drive: the file’s version couldn’t be confirmed',
   version_unknown: 'No file version was known for the read',
   cache_key_unavailable: 'No cache key was available',
   cache_disabled: 'Cache turned off',
@@ -165,8 +165,8 @@ export function CacheMetrics({ cache }: { cache: CacheApi }) {
         </>
       )}
       <p className="muted small">
-        Google Drive reads are never cached: Drive can’t serve a byte range pinned to one file version. Dropbox reads are
-        cached only when Dropbox confirms the exact version that was read. Fetched bytes can exceed requested bytes because
+        File pieces are cached only when the provider confirms which version of the file was read: Dropbox with the read itself,
+        Google Drive with a check afterwards. Fetched bytes can exceed requested bytes because
         cached reads fetch whole 4 MiB chunks. Counters reset when the agent restarts.
       </p>
       <button type="button" className="button button-secondary button-small" onClick={() => void reload()}>
@@ -308,8 +308,8 @@ export function CacheSettingsPanel({ cache }: { cache: CacheApi }) {
     <article className="card" aria-labelledby="cache-settings-title">
       <h2 id="cache-settings-title">Cache</h2>
       <p className="muted small">
-        Makes Dropbox files you opened before open faster: HyperDrive keeps pieces of them on this PC, encrypted. Google Drive
-        files are never saved. The cache isn’t offline access: the account must still be connected. “Remove all accounts from
+        Makes files you opened before open faster: HyperDrive keeps pieces of your Google Drive and Dropbox files on this PC,
+        encrypted. The cache isn’t offline access: the account must still be connected. “Remove all accounts from
         this PC” deletes the cache and the key that encrypts it.
       </p>
       <CacheState view={view} />

@@ -9,12 +9,15 @@ import { CacheMetrics, CacheSettingsPanel } from './CachePanels';
 import { RemoveAllAccountsCard } from './RemoveAllAccounts';
 import type { VirtualDriveApi } from '../../shared/vfs';
 import { VirtualDriveCard, type DriveStatusState } from './VirtualDriveCard';
-import { accountChip, CloudAccounts, connectionBusy, ConnectButtons, ConnectionNotice } from './CloudAccounts';
+import { accountChip, CloudAccounts, connectionBusy, ConnectButtons, ConnectionNotice, PROVIDERS } from './CloudAccounts';
 import { FilesBrowser } from './FilesBrowser';
+import { DriveMap } from './DriveMap';
 import { Problem } from './Problem';
 import { Help } from './Help';
 import { DetailedLoggingCard } from './SupportLog';
 import type { DiagnosticsApi } from '../../shared/diagnostics';
+import type { UpdatesApi, UpdateStatus } from '../../shared/updates';
+import { UpdatesCard } from './Updates';
 import { ProviderIcon } from './ProviderIcon';
 import { accountLabel, providerName } from './storage-format';
 import { clickOrigin, type ThemeChoice } from './theme';
@@ -44,6 +47,8 @@ interface SectionViewProps {
   readonly streaming: StreamingApi;
   readonly vfs: VirtualDriveApi;
   readonly diagnostics?: DiagnosticsApi | undefined;
+  readonly updates?: UpdatesApi | undefined;
+  readonly updateStatus: UpdateStatus | null;
   readonly drive: DriveStatusState;
   readonly theme: ThemeControl;
   readonly accounts: AccountsState;
@@ -109,9 +114,14 @@ function Home(props: SectionViewProps) {
   if (connected.length === 0) {
     return (
       <section aria-labelledby="home-title">
-        <h1 id="home-title">Welcome to HyperDrive</h1>
-        <p className="lead">See your Google Drive and Dropbox files as one drive in File Explorer.</p>
-        <p className="muted">Read-only: HyperDrive never changes or deletes your cloud files. Everything runs on this PC.</p>
+        <div className="drive-hero drive-hero-on welcome">
+          <div className="drive-hero-text">
+            <h1 id="home-title">Welcome to HyperDrive</h1>
+            <p className="lead">See your Google Drive and Dropbox files as one drive in File Explorer.</p>
+            <p className="muted">Read-only: HyperDrive never changes or deletes your cloud files. Everything runs on this PC.</p>
+          </div>
+          <DriveMap providers={PROVIDERS} letter={drive.status?.driveLetter ?? 'H'} tone="on" />
+        </div>
         {notice}
         {accounts.status === 'loading' ? (
           <p className="muted" role="status">
@@ -142,8 +152,13 @@ function Home(props: SectionViewProps) {
     <section aria-labelledby="home-title">
       <h1 id="home-title">Home</h1>
       {notice}
-      <div className="home-grid">
-        <VirtualDriveCard vfs={vfs} drive={drive} nextStep={connection.phase === 'completed'} />
+      <>
+        <VirtualDriveCard
+          vfs={vfs}
+          drive={drive}
+          nextStep={connection.phase === 'completed'}
+          providers={connected.map((a) => a.provider)}
+        />
         <article className="card" aria-labelledby="accounts-card-title">
           <h2 id="accounts-card-title">Accounts</h2>
           <ul className="account-summary" aria-label="Your accounts">
@@ -158,7 +173,7 @@ function Home(props: SectionViewProps) {
                   {chip.tone === 'warn' && (
                     <button
                       type="button"
-                      className="button"
+                      className="button button-small"
                       onClick={() => onConnect(a.provider)}
                       disabled={busy}
                       aria-label={`Reconnect ${providerName(a.provider)} ${accountLabel(a)}`}
@@ -174,7 +189,7 @@ function Home(props: SectionViewProps) {
             Manage accounts
           </button>
         </article>
-      </div>
+      </>
     </section>
   );
 }
@@ -261,6 +276,7 @@ function Settings(props: SectionViewProps) {
         <CacheSettingsPanel cache={cache} />
         <Appearance theme={theme} />
         <DriveStartup vfs={props.vfs} />
+        <UpdatesCard updates={props.updates} status={props.updateStatus} />
         <RemoveAllAccountsCard storage={storage} onRemoved={onReloadAccounts} />
       </div>
 
@@ -271,7 +287,7 @@ function Settings(props: SectionViewProps) {
         aria-controls="advanced-settings"
         onClick={() => setAdvanced((a) => !a)}
       >
-        <span aria-hidden="true">{advanced ? '▾' : '▸'}</span> Advanced (for troubleshooting)
+        <span aria-hidden="true">›</span> Advanced (for troubleshooting)
       </button>
       {advanced && (
         <div id="advanced-settings" className="stack">
@@ -291,7 +307,7 @@ function Settings(props: SectionViewProps) {
           <h2 className="subheading">About this build</h2>
           <dl className="facts">
             <dt>Build</dt>
-            <dd>Development build</dd>
+            <dd>{import.meta.env.DEV ? 'Development build' : 'Release build'}</dd>
             <dt>Sign-in</dt>
             <dd>Directly with Google Drive and Dropbox from this app: no HyperDrive account and no server</dd>
             <dt>Background service</dt>

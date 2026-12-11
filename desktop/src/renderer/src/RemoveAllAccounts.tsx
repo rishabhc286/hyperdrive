@@ -55,7 +55,7 @@ export function RemoveAllAccountsCard({ storage, onRemoved }: { storage: Storage
       </p>
       <button
         type="button"
-        className="button button-danger"
+        className="button button-danger-quiet"
         disabled={busy}
         onClick={() => {
           setMessage(null);

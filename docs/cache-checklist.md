@@ -5,8 +5,8 @@ space, a real folder picker and real files in `%APPDATA%` / `%LOCALAPPDATA%`. Ba
 [cache.md](cache.md#settings-location-and-cleanup-batch-15).
 
 **Before you start**
-- Live sign-in must work first ([sign-in.md](sign-in.md), at least steps 2 and 6), because only
-  Dropbox reads are cached and they need a connected Dropbox account.
+- Live sign-in must work first ([sign-in.md](sign-in.md), at least steps 2 and 6), because the
+  cache needs a connected account.
 - Use only the `HyperDrive-test-files` folders (`HD-Test`, `HD-Stream`).
 - Run `npm run dev` from `desktop`. No backend, no Docker.
 - Label each result *Passed live* / *Failed* / *Not executed*.

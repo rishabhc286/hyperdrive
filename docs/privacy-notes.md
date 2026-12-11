@@ -1,13 +1,13 @@
 # Notes for the privacy policy: data stored on this PC (Batch 15, log added in Batch 17)
 
-Input for the privacy policy on the website (Batch 21). Facts as of Batch 17. They describe the app,
+Input for the privacy policy on the website (Batch 21). Facts as of Batch 20. They describe the app,
 not a server, because HyperDrive has none (release model C, [ADR 0009](adr/0009-release-model-c-local-only.md)).
-Wording for the final policy is still to be written.
+The policy itself is [website/privacy.html](../website/privacy.html); keep the two in step.
 
 ## The file cache
 
-- **What:** pieces (4 MiB chunks) of **Dropbox** files that were read through HyperDrive, so that
-  reading them again doesn't download them again. **Google Drive file contents are never stored.**
+- **What:** pieces (up to 4 MiB each) of **Google Drive and Dropbox** files that were read through HyperDrive, so
+  that reading them again doesn't download them again (Google Drive since Batch 25, ADR 0015).
 - **Where:** on the user's own PC only, by default in `%LOCALAPPDATA%\HyperDrive\cache` (that is,
   `C:\Users\<name>\AppData\Local\HyperDrive\cache`), or in a `HyperDrive cache` folder inside a folder
   the user chose in Settings → Cache. Nothing is uploaded anywhere.
@@ -24,7 +24,7 @@ Wording for the final policy is still to be written.
   - Settings → Cache → **Off** stops caching and deletes what is cached;
   - Accounts → **Disconnect** deletes that account's cached pieces;
   - Settings → **Remove all accounts from this PC** deletes all cached pieces and the key;
-  - uninstalling will offer to delete local data (installer, Batch 18: not built yet).
+  - uninstalling asks whether to delete the cache (default yes).
 - **Deletion note:** deleting a file doesn't overwrite the disk blocks it used. Because the pieces
   were encrypted, and "Remove all accounts" also deletes the key, leftover blocks can't be read.
 
@@ -52,9 +52,16 @@ Wording for the final policy is still to be written.
 | Short-lived access tokens | Memory only | — | App exit, Disconnect |
 | Account display name and email (shown in the app) | `%APPDATA%\HyperDrive\accounts\` | Windows DPAPI for the token; name/email as plain JSON in the user's profile | Disconnect, Remove all accounts |
 | Local profile id (random, identifies nothing) | `%APPDATA%\HyperDrive\profile.json` | — | Replaced by Remove all accounts |
-| Settings (drive letter, "turn on the drive at start", cache size and folder, streaming, detailed logging) | `%APPDATA%\HyperDrive\*.json` | Not personal | Uninstall (Batch 18) |
+| Settings (drive letter, "turn on the drive at start", cache size and folder, streaming, detailed logging, update check) | `%APPDATA%\HyperDrive\*.json` | Not personal | Uninstall, when the user says yes |
 | Window size, position and maximized state; theme choice (Batch UI-2) | `%APPDATA%\HyperDrive\window-state.json`, `appearance.json` (the theme is also in the app window's own storage) | Not personal | Uninstall (Batch 18) |
 | Log (Batch 17) | `%APPDATA%\HyperDrive\logs\` | Filtered (see above); readable by the Windows user | The user; uninstall (Batch 18) |
 
 HyperDrive sends file data and tokens only to Google and Dropbox themselves. There is no analytics
-or crash reporting, and the log is never uploaded (as of Batch 17).
+or crash reporting, and the log is never uploaded.
+
+## The update check (Batch 20, [ADR 0012](adr/0012-update-check.md))
+
+30 seconds after it starts and then once a day, the installed app downloads one small file, `version.json`, from
+this project's GitHub releases. The request contains the app's version (User-Agent) and no identifier,
+cookie, account or file information. GitHub sees the PC's IP address, as for any web request. It can be
+turned off in Settings → Updates.

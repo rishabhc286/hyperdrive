@@ -22,7 +22,7 @@ describe('Settings → Advanced: cache metrics', () => {
     expect(card).toHaveTextContent(/8.0 MB in 2 chunk files \(ciphertext, including 32 bytes per chunk\)/);
     expect(card).toHaveTextContent(/Bytes fetched from providers8,388,608/);
     expect(card).toHaveTextContent(/Bytes served from cache3,000/);
-    expect(card).toHaveTextContent(/Google Drive: reads can’t be pinned to a file version, so they’re never cached: 4/);
+    expect(card).toHaveTextContent(/Google Drive: the file’s version couldn’t be confirmed: 4/);
     expect(card).toHaveTextContent(/Counters reset when the agent restarts/);
     expect(card.textContent).not.toMatch(/space saved|savings|drive mounted|is mounted|playback ready|available offline/i);
     expect(card.innerHTML).not.toMatch(/AppData|\.hdc|[A-Za-z0-9+/]{43}=/);

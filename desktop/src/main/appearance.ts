@@ -9,7 +9,7 @@ import { isThemeSource, type ThemeSource } from '../shared/appearance';
  */
 
 /** The page background (styles.css --bg) of each theme: what the window shows before it paints. */
-export const WINDOW_BACKGROUND = { light: '#f6f7f9', dark: '#0f1217' } as const;
+export const WINDOW_BACKGROUND = { light: '#f3f5f9', dark: '#0e1117' } as const;
 
 export function windowBackground(dark: boolean): string {
   return dark ? WINDOW_BACKGROUND.dark : WINDOW_BACKGROUND.light;

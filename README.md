@@ -18,8 +18,8 @@ for videos. Files are downloaded only when you open them, so they don't fill you
 
 ## Download (beta)
 
-**[Download HyperDrive v0.1.0 for Windows](https://github.com/rishabhc286/hyperdrive/releases/latest)**:
-`HyperDrive-Setup-0.1.0.exe`, Windows 10 or 11, 64-bit. Install and use steps:
+**[Download HyperDrive for Windows](https://github.com/rishabhc286/hyperdrive/releases/latest)**:
+`HyperDrive-Setup-<version>.exe`, Windows 10 or 11, 64-bit. Install and use steps:
 **[docs/beta-install.md](docs/beta-install.md)**.
 
 This is an early beta:
@@ -56,12 +56,12 @@ has a GitHub build attestation (`gh attestation verify <file> --repo rishabhc286
 - Offline use: files need an internet connection when opened (the cache is not an offline copy).
 - Google **Shared drives** and **Shared with me**, Google Docs/Sheets/Slides export, shortcuts; OneDrive.
 - macOS and Linux.
-- Automatic updates and a signed installer.
+- Automatic updates (HyperDrive only tells you about a new version) and a signed installer.
 
 ## Status and roadmap
 
-v0.1.0 is a friends beta. Next steps: domain and website with a privacy policy, testing on more PCs, a
-closed beta, then Google verification and Dropbox production approval for a public launch. Details:
+HyperDrive is in a friends beta. Next steps: testing on more PCs, domain and website, a closed beta, then
+Google verification and Dropbox production approval: [docs/launch-plan.md](docs/launch-plan.md). Details:
 [docs/roadmap.md](docs/roadmap.md) · progress log: [docs/progress.md](docs/progress.md) · what was verified
 live and how: [docs/verification.md](docs/verification.md).
 

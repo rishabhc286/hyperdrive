@@ -32,6 +32,7 @@ export function App({ api, pollIntervalMs }: AppProps) {
       vfs={api.vfs}
       appearance={api.appearance}
       diagnostics={api.diagnostics}
+      updates={api.updates}
       pollIntervalMs={pollIntervalMs}
     />
   );

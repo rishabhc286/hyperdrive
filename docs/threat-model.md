@@ -4,10 +4,10 @@ Scope: one Windows PC running the HyperDrive desktop app, the local agent and th
 a self-hosted backend with PostgreSQL; Google Drive and Dropbox as read-only sources. The product
 is **read-only**: nothing is written to a provider.
 
-> **Release model C (decided 2026-12-01, not implemented):** the released app will have no
-> backend, and provider tokens will live on the PC under DPAPI
-> ([ADR 0010](adr/0010-local-sign-in-and-token-storage.md)). This model will be revised in the
-> implementation batches. It still describes the self-hosted development architecture.
+> **Out of date since Batch 14 (release model C):** the app has no backend, and provider refresh tokens live on
+> the PC under DPAPI ([ADR 0010](adr/0010-local-sign-in-and-token-storage.md)), so adversary 6 is gone and adversaries
+> 1, 4 and 5 also apply to those tokens. Since Batch 25 the cache also holds Google Drive chunks
+> ([ADR 0015](adr/0015-faster-seeks-google-cache-and-warm-connections.md)). A full revision is still to be done.
 
 ## Assets
 

@@ -7,6 +7,7 @@ import type { HyperdriveApi } from '../shared/api';
 import { AppearanceIpcChannel, type AppearanceApi } from '../shared/appearance';
 import { DiagnosticsIpcChannel, type DiagnosticsApi } from '../shared/diagnostics';
 import { StorageIpcChannel, type StorageApi } from '../shared/storage';
+import { UpdatesIpcChannel, type UpdatesApi, type UpdateStatus } from '../shared/updates';
 
 // Narrow, purpose-built API. Raw ipcRenderer is never exposed, no method accepts a URL, and no
 // method returns a token.
@@ -111,6 +112,22 @@ const diagnostics: DiagnosticsApi = {
   openLogsFolder: () => ipcRenderer.invoke(DiagnosticsIpcChannel.openLogsFolder)
 };
 
+// Batch 20: version numbers and states only; no address crosses the bridge in either direction.
+const updates: UpdatesApi = {
+  getStatus: () => ipcRenderer.invoke(UpdatesIpcChannel.getStatus),
+  checkNow: () => ipcRenderer.invoke(UpdatesIpcChannel.checkNow),
+  setEnabled: (input) => ipcRenderer.invoke(UpdatesIpcChannel.setEnabled, { enabled: input.enabled === true }),
+  openDownloadPage: () => ipcRenderer.invoke(UpdatesIpcChannel.openDownloadPage),
+  openReleaseNotes: () => ipcRenderer.invoke(UpdatesIpcChannel.openReleaseNotes),
+  onChange: (listener) => {
+    const wrapped = (_event: IpcRendererEvent, status: UpdateStatus): void => listener(status);
+    ipcRenderer.on(UpdatesIpcChannel.changed, wrapped);
+    return () => {
+      ipcRenderer.removeListener(UpdatesIpcChannel.changed, wrapped);
+    };
+  }
+};
+
 const api: HyperdriveApi = {
   storage,
   agent,
@@ -118,7 +135,8 @@ const api: HyperdriveApi = {
   vfs,
   streaming,
   appearance,
-  diagnostics
+  diagnostics,
+  updates
 };
 
 contextBridge.exposeInMainWorld('hyperdrive', api);

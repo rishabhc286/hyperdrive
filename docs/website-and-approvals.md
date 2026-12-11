@@ -1,6 +1,7 @@
 # Website scope and provider approvals (model C)
 
-- **Status:** **proposed** (Batch 13, 2026-12-01). Design only: no hosting, no domain bought.
+- **Status:** design (Batch 13). The pages are in `website/` since Batch 21 and the current steps and rules are in
+  [launch-plan.md](launch-plan.md). No hosting, no domain bought.
 - Related: [ADR 0009](adr/0009-release-model-c-local-only.md), [ADR 0010](adr/0010-local-sign-in-and-token-storage.md)
   (sources G1–G6 and D1–D4 are listed there).
 

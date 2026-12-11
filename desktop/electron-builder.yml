@@ -7,7 +7,7 @@ productName: HyperDrive
 copyright: Copyright (C) 2026 Rishabh Chaudhary. GPL-3.0-only.
 directories:
   output: dist
-  buildResources: build
+  buildResources: build # also icon.ico (app, installer) and installerSidebar/Header.bmp, used automatically
 files:
   - out/**/*
   - package.json

@@ -60,7 +60,7 @@ export interface VirtualDriveActivity {
   readonly bytesReturned: number;
   /** Bytes the agent downloaded from Google Drive / Dropbox for these reads. */
   readonly providerBytes: number;
-  /** Bytes answered from the agent's encrypted cache (Dropbox only). */
+  /** Bytes answered from the agent's encrypted cache. */
   readonly cacheBytes: number;
   readonly lastIssue: VirtualDriveReadIssue | null;
 }

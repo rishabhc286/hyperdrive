@@ -106,6 +106,7 @@ jobs:
       # Unit tests only; the Electron GUI is never launched in CI.
       - run: npx vitest run
       - run: npm run build
+      - run: node ../tools/check-website.mjs
 
   vfs:
     name: Virtual drive (C++20, MSVC, WinFsp SDK; unit tests only)

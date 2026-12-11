@@ -12,13 +12,20 @@ new piece of saved state is the theme choice. It lives in the app window's own `
 | **Home** | First run: "Welcome to HyperDrive" with 3 steps (connect an account, turn on the drive, open it in File Explorer); Connect buttons are in step 1. With an account: the **Drive** card (Turn on / Turn off, Open H: in File Explorer, drive letter, Show activity) and an accounts summary with status chips and Reconnect |
 | **Accounts** | Each account with a chip (*Connected*, *Needs reconnect*, *Can't open files*), the reason in one sentence, Reconnect, Disconnect…, Dropbox's Remove access at Dropbox…; Add an account |
 | **Files** | Browsing with file-type icons (drawn in the app, no dependency), folders first, dates as “Today, 3:05 PM” / “Yesterday” / “3 Feb”, a **Filter this folder** box (searches the loaded items by name), status chips on All storage. The old Cache column is gone: the list can’t know what is cached, and it said “Not cached” for everything. Opening files is done through the drive |
-| **Settings** | Cache (usage bar, presets, custom size, folder, Clear cache…), Appearance (System / Light / Dark), Remove all accounts from this PC, and **Advanced (for troubleshooting)**, collapsed: streaming settings, local agent, performance counters, About this build |
+| **Settings** | Cache (usage bar, presets, custom size, folder, Clear cache…), Updates (Batch 20), Appearance (System / Light / Dark), Remove all accounts from this PC, and **Advanced (for troubleshooting)**, collapsed: streaming settings, local agent, performance counters, About this build |
 | **Help** | Plain answers: what HyperDrive does, is it safe, why read-only, offline, Google’s weekly reconnect, WinFsp, where data is kept on this PC, how to remove access, what to try when something doesn’t work. Native `<details>` questions, with buttons to the right screen |
-| Top bar (every screen) | Drive status pill (*Drive off*, *Turning on H:…*, *H: is on*, *Drive problem*; click = Home) and a quick light/dark switch |
+| Bottom of the menu (every screen) | Drive status pill (*Drive off*, *Turning on H:…*, *H: is on*, *Drive problem*; click = Home) and a quick light/dark switch |
 
-**Window size:** the page grows with the window (content up to 90rem wide, centred beyond that). From 75rem (1200 px) wide, Home shows the drive and accounts side by side, Settings shows Cache on the left and Appearance / Remove all on the right, the first-run steps sit in a row, and account cards on Accounts go side by side when there is room. Narrow windows (under 720 px) move the menu to the top.
+**Window size:** the page grows with the window (content up to 72rem wide, centred beyond that). From 70rem (1120 px) wide, Settings shows Cache on the left and Appearance / Drive / Updates / Remove all on the right, first-run step 1 sits beside steps 2 and 3, and account cards on Accounts go side by side when there is room. Narrow windows (under 720 px) move the menu to the top.
 
 "Turn on / Turn off" is the UI word for mount / unmount; "background service" is the local agent.
+
+**The drive panel (2026-12-10 visual refresh):** Home leads with a panel showing the connected clouds feeding one drive. It is
+plain while the drive is off and turns solid blue, with a green LED, while the drive is on. The picture
+(`DriveMap.tsx`) is decorative (`aria-hidden`); the text next to it says the same. Its lines move only while the drive is
+on or turning on, never with Windows animations off. The picture is hidden in windows narrower than 56rem. Menu icons are drawn in the
+app (`icons.tsx`, no dependency); on/off settings are real checkboxes drawn as switches. The "Development build" badge
+appears only under `npm run dev`.
 
 ## Wording rules
 
@@ -45,15 +52,16 @@ colour pair reaches 4.5:1 in both themes. A control run with a too-pale colour m
 
 | Token | Light | Dark |
 | --- | --- | --- |
-| Background / card / raised | `#f6f7f9` / `#ffffff` / `#eef1f4` | `#0f1217` / `#161b22` / `#1d232c` |
-| Text / muted | `#1b1f24` / `#57606a` | `#e6e9ee` / `#9aa4b2` |
-| Accent (links, primary buttons) | `#0a5fd6` | `#6ea8ff` |
-| OK / warning / problem | `#1a7f37` / `#9a6700` / `#c62828` | `#4cc38a` / `#e5b450` / `#f2736b` |
-| Focus ring (2 px, 2 px offset) | `#0a5fd6` | `#ffd166` |
+| Background / card / raised | `#f3f5f9` / `#ffffff` / `#e9edf4` | `#0e1117` / `#171b24` / `#222835` |
+| Text / muted | `#161a22` / `#566072` | `#edf0f5` / `#9ca6b8` |
+| Accent (links, selected icon) | `#0b57d0` | `#82b1ff` |
+| Primary buttons / lit drive panel | `#0b57d0` / `#0b4fc0` | `#2a66dc` / `#164299` |
+| OK / warning / problem | `#17753a` / `#8a5c00` / `#c62828` | `#56cf95` / `#efbf5c` / `#ff8a80` |
+| Focus ring (2 px, 2 px offset) | `#0b57d0` | `#ffd166` |
 
-- Type: Segoe UI; 12 / 14 / 16 (body) / 20 / 28 px, all in `rem`, so Windows display scaling applies.
-- Spacing: 4 / 8 / 12 / 16 / 24 / 32 px. Radius: 8 px for cards, 6 px for buttons.
-- Buttons: primary (accent), secondary (outline), danger (red), at least 32 px tall at 100 %.
+- Type: Segoe UI Variable (Segoe UI on older Windows); body 15 px, page titles 30 px, all in `rem`, so Windows display scaling applies.
+- Spacing: 4 / 8 / 12 / 16 / 24 / 32 px. Radius: 14 px for cards, 8 px for buttons.
+- Buttons: primary (accent), secondary (neutral outline), danger (solid red only on the final confirmation; the button that opens it is red text), at least 32 px tall at 100 %.
 - Theme switch: an ink-style circle that spreads from the click point (View Transitions API, built
   into Electron; no dependency). It switches instantly when Windows animations are off
   (`prefers-reduced-motion`) or when the visible theme doesn't change.
@@ -62,7 +70,7 @@ colour pair reaches 4.5:1 in both themes. A control run with a too-pale colour m
 
 ## Screenshots (dev only)
 
-`desktop/scripts/ui-screenshots/` captures every screen and state in light and dark mode (35 shots
+`desktop/scripts/ui-screenshots/` captures every screen and state in light and dark mode (38 shots
 per theme, including 125 % and 150 % zoom, a maximized 1920 × 1080 window, Files with icons and the
 filter, the first-run next step, “You’re all set”, a toast and Help). It loads the **built** renderer with a fake bridge
 (made-up example data: no accounts, tokens, agent or WinFsp) and uses Electron's own

@@ -75,8 +75,9 @@ jobs:
           DROPBOX_KEY: ${{ vars.HYPERDRIVE_DROPBOX_APP_KEY }}
           GOOGLE_SECRET: ${{ secrets.HYPERDRIVE_GOOGLE_CLIENT_SECRET }}
         run: |
-          if (-not $env:GOOGLE_ID) { throw 'repository variable HYPERDRIVE_GOOGLE_CLIENT_ID is not set' }
-          if (-not $env:DROPBOX_KEY) { throw 'repository variable HYPERDRIVE_DROPBOX_APP_KEY is not set' }
+          # Format too: v0.1.0 was built with a wrong value in one of these variables.
+          if ($env:GOOGLE_ID -cnotmatch '^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$') { throw 'repository variable HYPERDRIVE_GOOGLE_CLIENT_ID is missing or is not a Google client ID' }
+          if ($env:DROPBOX_KEY -cnotmatch '^[a-z0-9]{10,20}$') { throw 'repository variable HYPERDRIVE_DROPBOX_APP_KEY is missing or is not a Dropbox app key' }
           if ($env:GOOGLE_SECRET -notmatch '^[A-Za-z0-9_-]{16,64}$') { throw 'repository secret HYPERDRIVE_GOOGLE_CLIENT_SECRET is missing or not in the expected format' }
           'sign-in configuration: present (values not shown)'
       # Client ids: repository variables (public values). The Google client secret: only in release builds,

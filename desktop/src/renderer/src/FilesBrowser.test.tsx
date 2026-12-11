@@ -270,7 +270,7 @@ describe('Files: navigation', () => {
     expect(panel).toHaveTextContent(/321 ms/);
     expect(panel).toHaveTextContent(/Not pinned/);
     expect(within(panel).getByTestId('verify-cache')).toHaveTextContent(
-      'Bypassed: read directly, nothing cached (Google Drive: reads can’t be pinned to a file version, so they’re never cached)'
+      'Bypassed: read directly, nothing cached (Google Drive: the file’s version couldn’t be confirmed)'
     );
     expect(panel).toHaveTextContent(/Bytes fetched from provider4,194,304/);
     expect(document.body.textContent).not.toMatch(/mounted|cached on this PC: yes|playing/i);

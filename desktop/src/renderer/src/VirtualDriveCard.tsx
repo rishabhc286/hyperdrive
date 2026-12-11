@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { VirtualDriveActivity, VirtualDriveApi, VirtualDriveError, VirtualDriveReadIssue, VirtualDriveStatus } from '../../shared/vfs';
 import { READ_ONLY_NOTICE } from '../../shared/vfs';
+import type { StorageProvider } from '../../shared/storage';
+import { DriveMap } from './DriveMap';
 import { Problem } from './Problem';
 import { formatSize } from './storage-format';
 
@@ -174,7 +176,18 @@ export function DriveStatusPill({ status, onOpen }: { status: VirtualDriveStatus
  * After the user turns the drive on here, the card says "You're all set" and keyboard focus moves to
  * "Open H: in File Explorer" (the "Turn on" button the user pressed is gone by then).
  */
-export function VirtualDriveCard({ vfs, drive, nextStep = false }: { vfs: VirtualDriveApi; drive: DriveStatusState; nextStep?: boolean }) {
+export function VirtualDriveCard({
+  vfs,
+  drive,
+  nextStep = false,
+  providers = []
+}: {
+  vfs: VirtualDriveApi;
+  drive: DriveStatusState;
+  nextStep?: boolean;
+  /** Connected providers, for the picture only. */
+  providers?: readonly StorageProvider[];
+}) {
   const { status, setStatus } = drive;
   const [busy, setBusy] = useState(false);
   const [openError, setOpenError] = useState(false);
@@ -208,81 +221,97 @@ export function VirtualDriveCard({ vfs, drive, nextStep = false }: { vfs: Virtua
 
   const canTurnOn = status?.state === 'ready' || status?.state === 'failed';
 
+  const tone = status?.state === 'mounted' ? 'on' : status?.state === 'mounting' || status?.state === 'unmounting' ? 'busy' : 'off';
+
   return (
-    <article className={`card card-hero${nextStep && status?.state === 'ready' ? ' card-next' : ''}`} aria-labelledby="drive-card-title">
-      <h2 id="drive-card-title">
-        Drive
-        {nextStep && status?.state === 'ready' && <span className="badge badge-next">Next step</span>}
-      </h2>
-      {!status ? (
-        <p className="muted" role="status">
-          Checking the drive…
-        </p>
-      ) : (
-        <>
-          <p className="hero-title" data-testid="drive-headline">
-            <span className={`state-dot state-${status.state}`} aria-hidden="true" />
-            {headline(status)}
-          </p>
-          {status.state === 'mounted' &&
-            (allSet ? (
-              <p className="all-set" role="status">
-                You’re all set! Your cloud files are in File Explorer at {status.driveLetter}:. You can also find{' '}
-                {status.driveLetter}: under “This PC”.
-              </p>
-            ) : (
-              <p>Your cloud files are in File Explorer at {status.driveLetter}:.</p>
-            ))}
-          {status.state === 'ready' && <p>Turn it on to see your cloud files in File Explorer.</p>}
-          {status.state === 'no-accounts' && <p className="muted">Then you can turn on the drive.</p>}
-          {status.state === 'prerequisite-missing' && status.prerequisite && (
-            <Problem key={status.prerequisite} code={status.prerequisite} role="status">
-              {PREREQUISITE_MESSAGES[status.prerequisite]}
-            </Problem>
-          )}
-          {status.state === 'failed' && status.error && (
-            <Problem key={status.error} code={status.error}>
-              {ERROR_MESSAGES[status.error]}
-            </Problem>
-          )}
-          {status.state === 'mounting' && status.phase && (
-            <p className="muted small" role="status">
-              {PHASES[status.phase]}…
+    <article className={`card drive-card${nextStep && status?.state === 'ready' ? ' card-next' : ''}`} aria-labelledby="drive-card-title">
+      <div className={`drive-hero drive-hero-${tone}`}>
+        <div className="drive-hero-text">
+          <h2 id="drive-card-title">
+            Drive
+            {nextStep && status?.state === 'ready' && <span className="badge badge-next">Next step</span>}
+          </h2>
+          {!status ? (
+            <p className="muted" role="status">
+              Checking the drive…
             </p>
+          ) : (
+            <>
+              <p className="hero-title" data-testid="drive-headline">
+                <span className={`state-dot state-${status.state}`} aria-hidden="true" />
+                {headline(status)}
+              </p>
+              {status.state === 'mounted' &&
+                (allSet ? (
+                  <p className="all-set" role="status">
+                    You’re all set! Your cloud files are in File Explorer at {status.driveLetter}:. You can also find{' '}
+                    {status.driveLetter}: under “This PC”.
+                  </p>
+                ) : (
+                  <p>Your cloud files are in File Explorer at {status.driveLetter}:.</p>
+                ))}
+              {status.state === 'ready' && <p>Turn it on to see your cloud files in File Explorer.</p>}
+              {status.state === 'no-accounts' && <p className="muted">Then you can turn on the drive.</p>}
+              {status.state === 'prerequisite-missing' && status.prerequisite && (
+                <Problem key={status.prerequisite} code={status.prerequisite} role="status">
+                  {PREREQUISITE_MESSAGES[status.prerequisite]}
+                </Problem>
+              )}
+              {status.state === 'failed' && status.error && (
+                <Problem key={status.error} code={status.error}>
+                  {ERROR_MESSAGES[status.error]}
+                </Problem>
+              )}
+              {status.state === 'mounting' && status.phase && (
+                <p className="muted small" role="status">
+                  {PHASES[status.phase]}…
+                </p>
+              )}
+              <div className="actions">
+                {canTurnOn && (
+                  <button
+                    type="button"
+                    className="button button-large"
+                    onClick={() => {
+                      setTurnedOnHere(true);
+                      void run(() => vfs.mount());
+                    }}
+                    disabled={busy}
+                  >
+                    Turn on drive {status.driveLetter}:
+                  </button>
+                )}
+                {status.state === 'mounted' && (
+                  <>
+                    <button type="button" className="button button-large" ref={openButton} onClick={() => void open()}>
+                      Open {status.driveLetter}: in File Explorer
+                    </button>
+                    <button
+                      type="button"
+                      className="button button-secondary"
+                      onClick={() => {
+                        setTurnedOnHere(false);
+                        void run(() => vfs.unmount());
+                      }}
+                      disabled={busy}
+                    >
+                      Turn off
+                    </button>
+                  </>
+                )}
+              </div>
+              {openError && (
+                <Problem role="status" code="explorer-not-opened">
+                  File Explorer couldn’t be opened. Open it yourself and go to {status.driveLetter}:.
+                </Problem>
+              )}
+            </>
           )}
-          <div className="actions">
-            {canTurnOn && (
-              <button
-                type="button"
-                className="button button-large"
-                onClick={() => {
-                  setTurnedOnHere(true);
-                  void run(() => vfs.mount());
-                }}
-                disabled={busy}
-              >
-                Turn on drive {status.driveLetter}:
-              </button>
-            )}
-            {status.state === 'mounted' && (
-              <>
-                <button type="button" className="button button-large" ref={openButton} onClick={() => void open()}>
-                  Open {status.driveLetter}: in File Explorer
-                </button>
-                <button
-                  type="button"
-                  className="button button-secondary"
-                  onClick={() => {
-                    setTurnedOnHere(false);
-                    void run(() => vfs.unmount());
-                  }}
-                  disabled={busy}
-                >
-                  Turn off
-                </button>
-              </>
-            )}
-          </div>
+        </div>
+        {status && <DriveMap providers={providers} letter={status.driveLetter} tone={tone} />}
+      </div>
+      {status && (
+        <div className="drive-foot">
           {canTurnOn && (
             <p className="field-inline">
               <label className="small" htmlFor="drive-letter">
@@ -303,14 +332,9 @@ export function VirtualDriveCard({ vfs, drive, nextStep = false }: { vfs: Virtua
               </select>
             </p>
           )}
-          {openError && (
-            <Problem role="status" code="explorer-not-opened">
-              File Explorer couldn’t be opened. Open it yourself and go to {status.driveLetter}:.
-            </Problem>
-          )}
           <p className="muted small">{READ_ONLY_NOTICE}</p>
           {status.state === 'mounted' && status.activity && <Activity activity={status.activity} />}
-        </>
+        </div>
       )}
     </article>
   );
